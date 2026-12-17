@@ -62,10 +62,11 @@ function mapping(cells){
     if(h==='наименование товара'||h==='назва товару'||h==='наименование')map.name=col;
     if(h==='направление им'||h==='напрямок ім')map.direction=col;
     if(h==='категория им'||h==='категория'||h==='категорія ім'||h==='категорія')map.category=col;
+    if(h==='группа им'||h==='группа'||h==='група ім'||h==='група')map.group=col;
     if(h==='цена реализации'||h==='ціна реалізації')map.price=col;
     if(h.startsWith('средняя продажа им')||h.startsWith('средние продажи')||h.startsWith('середній продаж'))map.avg=col;
   }
-  if(!['code','name','category','price','avg'].every(k=>map[k]))return null;
+  if(!['code','name','category','group','price','avg'].every(k=>map[k]))return null;
   return {map,headers,last,headerStyle:cells.get(map.avg)?.style};
 }
 function relativePath(target){if(target.startsWith('/'))return target.slice(1);return 'xl/'+target.replace(/^\.\//,'');}
@@ -81,19 +82,21 @@ export async function parseWorkbook(file,progress=()=>{}){
   progress('Чтение строк отчёта…',18);let schema=null,headerRow=0,rows=[],lastRow=0,processed=0,seen=new Set(),duplicates=0,only=null;
   for await(const p of elements(await zip.stream(sheetPath),'row')){
     if(!p.element)continue;const tag=p.text.slice(0,p.text.indexOf('>')+1),rn=Number(attr(tag,'r'))||lastRow+1;lastRow=rn;
-    if(!schema){if(rn>30)throw Error('Не найдены обязательные столбцы: код товара, наименование, категория ИМ, цена реализации и средняя продажа ИМ.');schema=mapping(rowCells(p.text,strings));if(schema){headerRow=rn;only=new Set(Object.values(schema.map));}continue;}
+    if(!schema){if(rn>30)throw Error('Не найдены обязательные столбцы: код товара, наименование, категория ИМ, группа ИМ, цена реализации и средняя продажа ИМ.');schema=mapping(rowCells(p.text,strings));if(schema){headerRow=rn;only=new Set(Object.values(schema.map));}continue;}
     const c=rowCells(p.text,strings,only),get=k=>c.get(schema.map[k])?.value??null,code=String(get('code')??'').trim();if(!code)continue;
-    const category=String(get('category')??'').trim(),name=String(get('name')??''),direction=String(get('direction')??''),rawAvg=get('avg'),rawPrice=get('price');
+    const category=String(get('category')??'').trim(),name=String(get('name')??''),direction=String(get('direction')??''),group=String(get('group')??'').trim(),rawAvg=get('avg'),rawPrice=get('price');
     const avg=number(rawAvg),price=number(rawPrice),blankAvg=rawAvg===null||String(rawAvg).trim()==='',blankPrice=rawPrice===null||String(rawPrice).trim()==='';
     const dup=seen.has(code+'\0'+category);duplicates+=dup?1:0;seen.add(code+'\0'+category);
-    rows.push({row:rn,code,name,category,direction,avg,price,blankAvg,blankPrice,dup});
+    rows.push({row:rn,code,name,category,direction,group,avg,price,blankAvg,blankPrice,dup});
     if(++processed%10000===0)progress(`Прочитано ${processed.toLocaleString('ru-RU')} товаров…`,Math.min(67,18+processed/5500));
   }
-  if(!schema)throw Error('Структура файла не соответствует шаблону.');if(!rows.length)throw Error('Нет строк с кодами товаров.');
+  if(!schema)throw Error('Структура файла не соответствует шаблону. Проверьте столбцы «Категория ИМ», «Группа ИМ», код, название, цену и средние продажи.');if(!rows.length)throw Error('Нет строк с кодами товаров.');
   return {zip,wb,sh,sheetPath,schema,headerRow,rows,lastRow,duplicates};
 }
 
 const order=['A','B','C','—'];
+export const exclusionLabels=['Уценка','Маркетинг','Уценка + маркетинг'];
+export function exclusionFor(row){const name=normal(row.name),group=normal(row.group),discount=name.includes('уценка')||name.includes('уцінка'),marketing=group==='товары для маркетинга'||group==='товари для маркетингу';return discount&&marketing?exclusionLabels[2]:discount?exclusionLabels[0]:marketing?exclusionLabels[1]:'';}
 function classify(group,key,a,b){
   const cl=key==='qty'?'qClass':'mClass',share=key==='qty'?'qShare':'mShare',cum=key==='qty'?'qCum':'mCum';
   const valid=group.filter(r=>r[key]!==null),total=valid.reduce((s,r)=>s+r[key],0);
@@ -105,16 +108,20 @@ function classify(group,key,a,b){
 }
 export function calculate(data,options={a:80,b:95,blankZero:true},progress=()=>{}){
   const {a,b,blankZero}=options;if(!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<=a||b>=100)throw Error('Укажите границы: 0 < A < B < 100%.');
-  const groups=new Map(),warnings={blankAvg:0,invalidAvg:0,missingPrice:0,missingCategory:0,duplicates:data.duplicates};
-  for(const r of data.rows){r.qClass=r.mClass='—';r.qShare=r.qCum=r.mShare=r.mCum=null;const notes=[];
-    if(r.blankAvg){warnings.blankAvg++;notes.push(blankZero?'Пустые средние продажи → 0':'Нет средних продаж');}
-    else if(r.avg===null||r.avg<0){warnings.invalidAvg++;notes.push('Некорректные средние продажи');}
+  const groups=new Map(),allCategories=new Set(),warnings={blankAvg:0,invalidAvg:0,missingPrice:0,missingCategory:0,duplicates:0},excluded={count:0,qty:0,money:0,types:exclusionLabels.map(label=>({label,count:0,qty:0,money:0}))};
+  for(const r of data.rows){r.exclusion=exclusionFor(r);r.qClass=r.mClass=r.exclusion||'—';r.qShare=r.qCum=r.mShare=r.mCum=null;const notes=[];const ordinary=!r.exclusion;
+    if(r.category)allCategories.add(r.category);
+    if(!ordinary)notes.push('Исключено из ABC: '+r.exclusion);
+    if(r.blankAvg){if(ordinary)warnings.blankAvg++;notes.push(blankZero?'Пустые средние продажи → 0':'Нет средних продаж');}
+    else if(r.avg===null||r.avg<0){if(ordinary)warnings.invalidAvg++;notes.push('Некорректные средние продажи');}
     const avg=r.blankAvg&&blankZero?0:r.avg;
     r.qty=avg!==null&&avg>=0&&Number.isFinite(avg*30)?avg*30:null;
     r.money=r.qty===0?0:r.qty!==null&&r.price!==null&&r.price>=0&&Number.isFinite(r.qty*r.price)?r.qty*r.price:null;
-    if(r.qty!==null&&r.qty>0&&r.money===null){warnings.missingPrice++;notes.push('Нет корректной цены реализации');}
-    if(!r.category){warnings.missingCategory++;notes.push('Нет категории');}else{if(!groups.has(r.category))groups.set(r.category,[]);groups.get(r.category).push(r);}
-    if(r.dup)notes.push('Повтор кода в категории');r.status=notes.join('; ');
+    if(r.qty!==null&&r.qty>0&&r.money===null){if(ordinary)warnings.missingPrice++;notes.push('Нет корректной цены реализации');}
+    if(!r.category){if(ordinary)warnings.missingCategory++;notes.push('Нет категории');}
+    else if(ordinary){if(!groups.has(r.category))groups.set(r.category,[]);groups.get(r.category).push(r);}
+    if(!ordinary){const type=excluded.types[exclusionLabels.indexOf(r.exclusion)];type.count++;type.qty+=r.qty??0;type.money+=r.money??0;excluded.count++;excluded.qty+=r.qty??0;excluded.money+=r.money??0;}
+    if(r.dup){if(ordinary)warnings.duplicates++;notes.push('Повтор кода в категории');}r.status=notes.join('; ');
   }
   progress('Независимый ABC по штукам и гривнам…',72);const cats=[];let i=0;
   for(const [category,group] of groups){const qty=classify(group,'qty',a,b),money=classify(group,'money',a,b),q=[0,0,0,0],m=[0,0,0,0],qValue=[0,0,0,0],mValue=[0,0,0,0];
@@ -122,9 +129,9 @@ export function calculate(data,options={a:80,b:95,blankZero:true},progress=()=>{
     cats.push({category,count:group.length,qty,money,q,m,qValue,mValue});if(++i%10===0)progress(`Обработано категорий: ${i} / ${groups.size}`,72+20*i/groups.size);
   }
   cats.sort((x,y)=>y.money-x.money||x.category.localeCompare(y.category,'ru'));
-  const total={count:data.rows.length,qty:0,money:0,q:[0,0,0,0],m:[0,0,0,0],qValue:[0,0,0,0],mValue:[0,0,0,0]};
-  for(const r of data.rows){const qi=order.indexOf(r.qClass),mi=order.indexOf(r.mClass);total.q[qi]++;total.m[mi]++;total.qty+=r.qty??0;total.money+=r.money??0;total.qValue[qi]+=r.qty??0;total.mValue[mi]+=r.money??0;}
-  data.summary={cats,total,warnings,options};progress('Расчёт завершён',100);return data.summary;
+  const total={count:data.rows.length-excluded.count,qty:0,money:0,q:[0,0,0,0],m:[0,0,0,0],qValue:[0,0,0,0],mValue:[0,0,0,0]};
+  for(const r of data.rows){if(r.exclusion)continue;const qi=order.indexOf(r.qClass),mi=order.indexOf(r.mClass);total.q[qi]++;total.m[mi]++;total.qty+=r.qty??0;total.money+=r.money??0;total.qValue[qi]+=r.qty??0;total.mValue[mi]+=r.money??0;}
+  data.summary={cats,total,excluded,sourceCount:data.rows.length,allCategories:[...allCategories],warnings,options};progress('Расчёт завершён',100);return data.summary;
 }
 
 const crcTable=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let j=0;j<8;j++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;});
@@ -138,19 +145,19 @@ async function zipBlob(zip,replacements){const locals=[],central=[];let offset=0
   const end=new Uint8Array(22),ev=view(end);p32(ev,0,0x06054b50);p16(ev,8,central.length);p16(ev,10,central.length);p32(ev,12,cs);p32(ev,16,offset);
   if(offset+cs>0xffffffff)throw Error('Результат слишком большой для стандартного XLSX.');return new Blob([...locals,...central,end],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
-const titles=['Продажи за 30 дней, шт.','Доля категории, шт., %','Накопительная доля, шт., %','ABC по шт.','Продажи за 30 дней, грн','Доля категории, грн, %','Накопительная доля, грн, %','ABC по грн','Статус данных'];
+const titles=['Продажи за 30 дней, шт.','Доля категории, шт., %','Накопительная доля, шт., %','ABC по шт.','Продажи за 30 дней, грн','Доля категории, грн, %','Накопительная доля, грн, %','ABC по грн','Исключение из ABC','Статус данных'];
 function cellXml(ref,value,style=null){if(value===null||value===undefined||value==='')return '';const s=style!==null?` s="${xml(style)}"`:'';if(typeof value==='number')return `<c r="${ref}"${s}><v>${Number(value.toPrecision(15))}</v></c>`;return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`;}
 function appendCells(row,rn,values,schema,header=false){const cells=values.map((v,i)=>cellXml(colName(schema.last+i+1)+rn,v,header?schema.headerStyle:null)).join('');if(!cells)return row;let result=row.replace(/\bspans="[^"]*"/,'spans="1:'+(schema.last+titles.length)+'"');if(result.endsWith('/>'))return result.slice(0,-2)+'>'+cells+'</row>';return result.replace(/<\/row>$/,cells+'</row>');}
 function textStream(iterator){const it=iterator[Symbol.asyncIterator]();return new ReadableStream({async pull(controller){try{let chunk='';while(chunk.length<65536){const v=await it.next();if(v.done){if(chunk)controller.enqueue(enc.encode(chunk));controller.close();return;}chunk+=v.value;}controller.enqueue(enc.encode(chunk));}catch(e){controller.error(e);}}});}
 export async function exportWorkbook(data,progress=()=>{}){
   if(!data.summary)throw Error('Сначала рассчитайте ABC.');const {zip,schema,headerRow,lastRow,sheetPath}=data,newLast=colName(schema.last+titles.length),fullRange=`A${headerRow}:${newLast}${lastRow}`;
-  const widths=[22,19,23,13,22,19,23,13,42],cols=widths.map((w,i)=>`<col min="${schema.last+i+1}" max="${schema.last+i+1}" width="${w}" customWidth="1"/>`).join('');
+  const widths=[22,19,23,24,22,19,23,24,26,48],cols=widths.map((w,i)=>`<col min="${schema.last+i+1}" max="${schema.last+i+1}" width="${w}" customWidth="1"/>`).join('');
   async function* transform(){let buffer='',started=false,index=0,rowCounter=0;for await(const p of elements(await zip.stream(sheetPath),'row')){
     if(!p.element){buffer+=p.text;continue;}
     if(!started){buffer=buffer.replace(/<dimension\b[^>]*\bref="([A-Z]+\d+)(?::[A-Z]+\d+)?"[^>]*\/>/,`<dimension ref="$1:${newLast}${lastRow}"/>`);buffer=buffer.includes('</cols>')?buffer.replace('</cols>',cols+'</cols>'):buffer.replace('<sheetData>','<cols>'+cols+'</cols><sheetData>');started=true;}yield buffer;buffer='';
     const rn=Number(attr(p.text.slice(0,p.text.indexOf('>')+1),'r'))||rowCounter+1;rowCounter=rn;
     if(rn===headerRow){yield appendCells(p.text,rn,titles,schema,true);continue;}
-    const r=data.rows[index];if(r&&r.row===rn){index++;yield appendCells(p.text,rn,[r.qty,r.qShare,r.qCum,r.qClass,r.money,r.mShare,r.mCum,r.mClass,r.status],schema);if(index%10000===0)progress(`Запись ${index.toLocaleString('ru-RU')} строк Excel…`,Math.min(94,8+86*index/data.rows.length));}else yield p.text;
+    const r=data.rows[index];if(r&&r.row===rn){index++;yield appendCells(p.text,rn,[r.qty,r.qShare,r.qCum,r.qClass,r.money,r.mShare,r.mCum,r.mClass,r.exclusion,r.status],schema);if(index%10000===0)progress(`Запись ${index.toLocaleString('ru-RU')} строк Excel…`,Math.min(94,8+86*index/data.rows.length));}else yield p.text;
   }if(index!==data.rows.length)throw Error('Ошибка сопоставления строк при выгрузке.');buffer=buffer.replace(/(<autoFilter\b[^>]*\bref=")[^"]*(")/,`$1${fullRange}$2`);yield buffer;}
   progress('Подготовка Excel…',5);const part=await compressedPart(sheetPath,textStream(transform())),changes=new Map([[sheetPath,part]]);
   // Keep the hidden Excel filter name consistent with the new sheet area.

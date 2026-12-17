@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculate,query} from './engine.mjs';
+import {calculate,query,exclusionFor} from './engine.mjs';
 const make=(category,avg,price,row)=>({row,category,code:String(row),name:'Товар '+row,avg,price,blankAvg:avg===null,blankPrice:price===null,dup:false});
 
 test('30 days, categories and independent ranking',()=>{
@@ -21,4 +21,15 @@ test('boundary item, missing values, zero-only category and independent missing 
   assert.equal(s.warnings.blankAvg,1);assert.equal(s.warnings.missingPrice,1);assert.equal(s.warnings.missingCategory,1);
   calculate(data,{a:80,b:95,blankZero:false});assert.equal(data.rows[2].qClass,'—');
   assert.throws(()=>calculate(data,{a:95,b:80,blankZero:true}),/границы/);
+});
+test('markdown and marketing rows are separately marked and excluded from both ABC denominators',()=>{
+  const normal=[make('X',8,1,1),make('X',1.5,50,2),make('X',.5,1,3)];
+  const specials=[{...make('X',10000,100,4),name:'Товар УЦЕНКА'}, {...make('X',9000,100,5),name:'Товар уцінка (дефект)'}, {...make('X',8000,100,6),group:'  ТОВАРЫ  ДЛЯ МАРКЕТИНГА '}, {...make('Y',7000,100,7),name:'Уцінка',group:'Товары для маркетинга'}];
+  const data={duplicates:0,rows:normal.concat(specials)},s=calculate(data,{a:80,b:95,blankZero:true});
+  assert.equal(s.sourceCount,7);assert.equal(s.total.count,3);assert.equal(s.total.qty,300);assert.equal(s.total.money,2505);assert.equal(s.cats.length,1);assert.deepEqual(s.allCategories,['X','Y']);
+  assert.deepEqual(normal.map(r=>r.qClass),['A','B','C']);assert.deepEqual(normal.map(r=>r.mClass),['B','A','C']);assert.equal(normal[0].qShare,80);
+  assert.deepEqual(specials.map(r=>r.qClass),['Уценка','Уценка','Маркетинг','Уценка + маркетинг']);assert.deepEqual(specials.map(r=>r.mClass),specials.map(r=>r.qClass));
+  assert.ok(specials.every(r=>r.qShare===null&&r.mCum===null&&r.status.includes('Исключено из ABC')));
+  assert.equal(s.excluded.count,4);assert.deepEqual(s.excluded.types.map(x=>x.count),[2,1,1]);assert.equal(s.excluded.qty,1020000);
+  assert.equal(query(data,{q:'Уценка'}).total,2);assert.equal(query(data,{q:'Маркетинг'}).total,1);assert.equal(exclusionFor({name:'Обычный товар',group:'Другая группа'}),'');
 });
