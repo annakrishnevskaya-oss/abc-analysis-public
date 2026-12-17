@@ -19,8 +19,12 @@ test('boundary item, missing values, zero-only category and independent missing 
   assert.deepEqual(data.rows.map(r=>r.qClass),['A','C','C','A','C','—']);
   assert.deepEqual(data.rows.map(r=>r.mClass),['A','C','C','—','C','—']);
   assert.equal(s.warnings.blankAvg,1);assert.equal(s.warnings.missingPrice,1);assert.equal(s.warnings.missingCategory,1);
-  calculate(data,{a:80,b:95,blankZero:false});assert.equal(data.rows[2].qClass,'—');
+  calculate(data,{a:80,b:95,blankZero:false});assert.equal(data.rows[2].qClass,'C');assert.equal(data.rows[2].mClass,'C');
   assert.throws(()=>calculate(data,{a:95,b:80,blankZero:true}),/границы/);
+});
+test('empty and zero sales are always C, including rows without category; exclusions still win',()=>{
+  const data={duplicates:0,rows:[make('X',null,10,1),make('X',0,null,2),make('',0,100,3),{...make('X',null,10,4),name:'Уцінка товар'},{...make('X',0,10,5),group:'Товары для маркетинга'},make('X',1,0,6)]};
+  const s=calculate(data,{a:80,b:95});assert.deepEqual(data.rows.map(r=>r.qClass),['C','C','C','Уценка','Маркетинг','A']);assert.deepEqual(data.rows.map(r=>r.mClass),['C','C','C','Уценка','Маркетинг','C']);assert.equal(data.rows[2].qShare,null);assert.equal(s.total.count,4);
 });
 test('markdown and marketing rows are separately marked and excluded from both ABC denominators',()=>{
   const normal=[make('X',8,1,1),make('X',1.5,50,2),make('X',.5,1,3)];

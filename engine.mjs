@@ -106,19 +106,19 @@ function classify(group,key,a,b){
   for(const r of valid)if(r[key]===0){r[share]=0;r[cum]=total?100:0;r[cl]='C';}
   return total;
 }
-export function calculate(data,options={a:80,b:95,blankZero:true},progress=()=>{}){
-  const {a,b,blankZero}=options;if(!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<=a||b>=100)throw Error('Укажите границы: 0 < A < B < 100%.');
+export function calculate(data,options={a:80,b:95},progress=()=>{}){
+  const {a,b}=options;if(!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<=a||b>=100)throw Error('Укажите границы: 0 < A < B < 100%.');
   const groups=new Map(),allCategories=new Set(),warnings={blankAvg:0,invalidAvg:0,missingPrice:0,missingCategory:0,duplicates:0},excluded={count:0,qty:0,money:0,types:exclusionLabels.map(label=>({label,count:0,qty:0,money:0}))};
   for(const r of data.rows){r.exclusion=exclusionFor(r);r.qClass=r.mClass=r.exclusion||'—';r.qShare=r.qCum=r.mShare=r.mCum=null;const notes=[];const ordinary=!r.exclusion;
     if(r.category)allCategories.add(r.category);
     if(!ordinary)notes.push('Исключено из ABC: '+r.exclusion);
-    if(r.blankAvg){if(ordinary)warnings.blankAvg++;notes.push(blankZero?'Пустые средние продажи → 0':'Нет средних продаж');}
+    if(r.blankAvg){if(ordinary)warnings.blankAvg++;notes.push('Пустые средние продажи → 0');}
     else if(r.avg===null||r.avg<0){if(ordinary)warnings.invalidAvg++;notes.push('Некорректные средние продажи');}
-    const avg=r.blankAvg&&blankZero?0:r.avg;
+    const avg=r.blankAvg?0:r.avg;
     r.qty=avg!==null&&avg>=0&&Number.isFinite(avg*30)?avg*30:null;
     r.money=r.qty===0?0:r.qty!==null&&r.price!==null&&r.price>=0&&Number.isFinite(r.qty*r.price)?r.qty*r.price:null;
     if(r.qty!==null&&r.qty>0&&r.money===null){if(ordinary)warnings.missingPrice++;notes.push('Нет корректной цены реализации');}
-    if(!r.category){if(ordinary)warnings.missingCategory++;notes.push('Нет категории');}
+    if(!r.category){if(ordinary){warnings.missingCategory++;if(r.qty===0)r.qClass='C';if(r.money===0)r.mClass='C';}notes.push('Нет категории');}
     else if(ordinary){if(!groups.has(r.category))groups.set(r.category,[]);groups.get(r.category).push(r);}
     if(!ordinary){const type=excluded.types[exclusionLabels.indexOf(r.exclusion)];type.count++;type.qty+=r.qty??0;type.money+=r.money??0;excluded.count++;excluded.qty+=r.qty??0;excluded.money+=r.money??0;}
     if(r.dup){if(ordinary)warnings.duplicates++;notes.push('Повтор кода в категории');}r.status=notes.join('; ');
