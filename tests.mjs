@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculate,query,exclusionFor} from './engine.mjs';
+import {calculate,calculateMany,query,exclusionFor} from './engine.mjs';
 const make=(category,avg,price,row)=>({row,category,code:String(row),name:'Товар '+row,avg,price,blankAvg:avg===null,blankPrice:price===null,dup:false});
 
 test('30 days, categories and independent ranking',()=>{
@@ -61,4 +61,17 @@ test('all seven ABC levels group the same rows according to the chosen column',(
     if(level==='brand'){assert.equal(rows[0].qShare,100);assert.equal(rows[2].qShare,50);assert.equal(rows[3].qShare,null);assert.equal(query(data,{abcGroup:'B2'}).total,3);}
   }
   assert.throws(()=>calculate({...data,schema:{map:{category:1}}},{a:80,b:95,level:'brand'}),/не найден столбец/);
+});
+
+test('multi-level results match independent calculations, remain separate and reset on recalculation',()=>{
+  const rows=[{...make('X',80,3,1),brand:'B1'},{...make('X',10,1,2),brand:'B2'},{...make('Y',10,10,3),brand:'B2'},{...make('Z',null,1,4),brand:''},{...make('Y',10000,1,5),name:'Уценка',brand:'B2'}];
+  const data={duplicates:0,rows};const opts={a:80,b:95,newFrom:'3'};const levels=['store','category','brand'];
+  const expected={};for(const level of levels){const s=calculate(data,{...opts,level});expected[level]={summary:s,rows:rows.map(r=>[r.qClass,r.mClass,r.qShare,r.qCum,r.mShare,r.mCum,r.status])};}
+  const bundle=calculateMany(data,{...opts,levels});assert.deepEqual(bundle.levels,levels);
+  for(const level of levels){const result=query(data,{level,pageSize:100});assert.deepEqual(result.rows.map(r=>[r.qClass,r.mClass,r.qShare,r.qCum,r.mShare,r.mCum,r.status]),expected[level].rows);assert.deepEqual(bundle.summaries[level].total,expected[level].summary.total);}
+  assert.equal(query(data,{level:'store',q:'B'}).total,2);assert.equal(query(data,{level:'brand',q:'A',abcGroup:'B2'}).total,2);
+  assert.equal(query(data,{level:'brand'}).rows[3].status,'Пустые средние продажи → 0; Не заполнено: Бренд');assert.ok(query(data,{level:'store'}).rows[3].status.includes('Пустые средние продажи'));
+  assert.throws(()=>calculateMany(data,{...opts,levels:[]}),/хотя бы один/);
+  assert.throws(()=>calculateMany({...data,schema:{map:{category:1}}},{...opts,levels:['store','brand']}),/не найден столбец/);
+  calculateMany(data,{...opts,levels:['brand'],newFrom:null});assert.equal(data.levelResults.size,1);assert.throws(()=>query(data,{level:'store'}),/не рассчитан/);assert.ok(rows.every(r=>!r.isNew));
 });

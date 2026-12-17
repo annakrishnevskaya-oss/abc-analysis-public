@@ -5,10 +5,10 @@ onmessage = async ({data: msg}) => {
     if (msg.type === 'load') {
       data = null;
       data = await parseWorkbook(msg.file, progress);
-      postMessage({type:'ready',summary:calculate(data,msg.options,progress)});
+      postMessage({type:'ready',bundle:calculateMany(data,msg.options,progress)});
     } else if (msg.type === 'calculate') {
       if (!data) throw Error('Сначала загрузите Excel.');
-      postMessage({type:'ready',summary:calculate(data,msg.options,progress)});
+      postMessage({type:'ready',bundle:calculateMany(data,msg.options,progress)});
     } else if (msg.type === 'query') {
       if(data?.summary)postMessage({type:'rows',id:msg.id,...query(data,msg.filters)});
     } else if (msg.type === 'export') {

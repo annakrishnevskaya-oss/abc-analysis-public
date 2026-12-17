@@ -59,7 +59,7 @@ function rowCells(row,strings,only=null){
 function mapping(cells){
   const map={},headers={};let last=0;
   for(const [col,cell] of cells){const h=normal(cell.value);last=Math.max(last,col);headers[col]=cell.value;
-    if(h==='abc по шт.'||h==='abc по грн')throw Error('Это уже обработанный файл ABC. Загрузите исходный отчёт без вычисленных столбцов.');
+    if(h.startsWith('abc по шт.')||h.startsWith('abc по грн'))throw Error('Это уже обработанный файл ABC. Загрузите исходный отчёт без вычисленных столбцов.');
     if(h==='код товара'||h==='код товару'||h==='sku')map.code=col;
     if(h==='наименование товара'||h==='назва товару'||h==='наименование')map.name=col;
     if(h==='направление им'||h==='напрямок ім')map.direction=col;
@@ -113,11 +113,13 @@ function classify(group,key,a,b){
   for(const r of valid)if(r[key]===0){r[share]=0;r[cum]=total?100:0;r[cl]='C';}
   return total;
 }
-export function calculate(data,options={a:80,b:95},progress=()=>{}){
-  const {a,b}=options;if(!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<=a||b>=100)throw Error('Укажите границы: 0 < A < B < 100%.');
-  const level=options.level??'category';
+function validateLevel(data,level){
   if(!Object.hasOwn(abcLevels,level))throw Error('Выберите допустимый уровень ABC.');
   if(level!=='store'&&data.schema&&!data.schema.map[level])throw Error('В исходном файле не найден столбец «'+abcLevels[level]+'». Выберите другой уровень расчёта или загрузите полный шаблон.');
+}
+export function calculate(data,options={a:80,b:95},progress=()=>{}){
+  const {a,b}=options;if(!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<=a||b>=100)throw Error('Укажите границы: 0 < A < B < 100%.');
+  const level=options.level??'category';validateLevel(data,level);data.levelResults=null;data.multiSummary=null;
   const newFrom=options.newFrom==null?null:numericCode(options.newFrom);
   if(options.newFrom!=null&&newFrom===null)throw Error('Введите начальный код новинок — целое неотрицательное число.');
   let newCount=0;
@@ -131,10 +133,10 @@ export function calculate(data,options={a:80,b:95},progress=()=>{}){
     r.qty=avg!==null&&avg>=0&&Number.isFinite(avg*30)?avg*30:null;
     r.money=r.qty===0?0:r.qty!==null&&r.price!==null&&r.price>=0&&Number.isFinite(r.qty*r.price)?r.qty*r.price:null;
     if(r.qty!==null&&r.qty>0&&r.money===null){if(ordinary)warnings.missingPrice++;notes.push('Нет корректной цены реализации');}
-    if(!r.abcGroup){if(ordinary){warnings.missingCategory++;if(r.qty===0)r.qClass='C';if(r.money===0)r.mClass='C';}notes.push('Не заполнено: '+abcLevels[level]);}
+    if(!r.abcGroup){if(ordinary){warnings.missingCategory++;if(r.qty===0)r.qClass='C';if(r.money===0)r.mClass='C';}}
     else if(ordinary){if(!groups.has(r.abcGroup))groups.set(r.abcGroup,[]);groups.get(r.abcGroup).push(r);}
     if(!ordinary){const type=excluded.types[exclusionLabels.indexOf(r.exclusion)];type.count++;type.qty+=r.qty??0;type.money+=r.money??0;excluded.count++;excluded.qty+=r.qty??0;excluded.money+=r.money??0;}
-    if(r.dup){if(ordinary)warnings.duplicates++;notes.push('Повтор кода в категории');}r.status=notes.join('; ');
+    if(r.dup){if(ordinary)warnings.duplicates++;notes.push('Повтор кода в категории');}r.baseStatus=notes.join('; ');r.status=[r.baseStatus,!r.abcGroup?'Не заполнено: '+abcLevels[level]:''].filter(Boolean).join('; ');
   }
   progress('Независимый ABC по штукам и гривнам…',72);const cats=[];let i=0;
   for(const [category,group] of groups){const qty=classify(group,'qty',a,b),money=classify(group,'money',a,b),q=[0,0,0,0],m=[0,0,0,0],qValue=[0,0,0,0],mValue=[0,0,0,0];
@@ -146,6 +148,25 @@ export function calculate(data,options={a:80,b:95},progress=()=>{}){
   for(const r of data.rows){if(r.exclusion)continue;const qi=order.indexOf(r.qClass),mi=order.indexOf(r.mClass);total.q[qi]++;total.m[mi]++;total.qty+=r.qty??0;total.money+=r.money??0;total.qValue[qi]+=r.qty??0;total.mValue[mi]+=r.money??0;}
   data.summary={cats,total,excluded,newCount,sourceCount:data.rows.length,allCategories:[...allCategories],warnings,options:{...options,level},levelLabel:abcLevels[level]};progress('Расчёт завершён',100);return data.summary;
 }
+
+// Cache compact per-level results instead of duplicating the original workbook rows.
+export function calculateMany(data,options={a:80,b:95},progress=()=>{}){
+  const levels=[...new Set(options.levels??[options.level??'category'])];
+  if(!levels.length)throw Error('Выберите хотя бы один уровень ABC.');
+  levels.forEach(level=>validateLevel(data,level));
+  const levelResults=new Map(),summaries={},n=data.rows.length;
+  for(let i=0;i<levels.length;i++){
+    const level=levels[i],report=(message,pct)=>progress(`${abcLevels[level]} (${i+1}/${levels.length}) · ${message}`,68+(i+(Math.max(0,Math.min(100,pct))-68)/32)*32/levels.length);
+    const summary=calculate(data,{...options,level},report);summaries[level]=summary;
+    const qClass=new Uint8Array(n),mClass=new Uint8Array(n),qShare=new Float64Array(n),qCum=new Float64Array(n),mShare=new Float64Array(n),mCum=new Float64Array(n);
+    for(let j=0;j<n;j++){const r=data.rows[j];qClass[j]=order.indexOf(r.qClass);mClass[j]=order.indexOf(r.mClass);qShare[j]=r.qShare??NaN;qCum[j]=r.qCum??NaN;mShare[j]=r.mShare??NaN;mCum[j]=r.mCum??NaN;}
+    levelResults.set(level,{qClass,mClass,qShare,qCum,mShare,mCum});
+  }
+  data.levelResults=levelResults;data.multiSummary={levels,summaries};progress('Расчёт всех выбранных уровней завершён',100);return data.multiSummary;
+}
+function savedClass(r,saved,key,index){return r.exclusion||order[saved[key][index]]||'—';}
+function savedNumber(n){return Number.isNaN(n)?null:n;}
+function rowForLevel(r,saved,level,i){const abcGroup=groupFor(r,level);return {...r,abcGroup,qClass:savedClass(r,saved,'qClass',i),mClass:savedClass(r,saved,'mClass',i),qShare:savedNumber(saved.qShare[i]),qCum:savedNumber(saved.qCum[i]),mShare:savedNumber(saved.mShare[i]),mCum:savedNumber(saved.mCum[i]),status:[r.baseStatus,!abcGroup?'Не заполнено: '+abcLevels[level]:''].filter(Boolean).join('; ')};}
 
 const crcTable=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let j=0;j<8;j++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;});
 async function compressedPart(name,source){let crc=0xffffffff,size=0;const checksum=new TransformStream({transform(chunk,controller){for(let i=0;i<chunk.length;i++)crc=crcTable[(crc^chunk[i])&255]^(crc>>>8);size+=chunk.length;controller.enqueue(chunk);}});const blob=await new Response(source.pipeThrough(checksum).pipeThrough(new CompressionStream('deflate-raw'))).blob();return {name,method:8,crc:(crc^0xffffffff)>>>0,size,compressed:blob.size,blob,time:0,date:33};}
@@ -160,17 +181,20 @@ async function zipBlob(zip,replacements){const locals=[],central=[];let offset=0
 }
 const titles=['Продажи за 30 дней, шт.','Доля категории, шт., %','Накопительная доля, шт., %','ABC по шт.','Продажи за 30 дней, грн','Доля категории, грн, %','Накопительная доля, грн, %','ABC по грн','Исключение из ABC','Статус данных','НОВИНКА','Уровень ABC'];
 function cellXml(ref,value,style=null){if(value===null||value===undefined||value==='')return '';const s=style!==null?` s="${xml(style)}"`:'';if(typeof value==='number')return `<c r="${ref}"${s}><v>${Number(value.toPrecision(15))}</v></c>`;return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`;}
-function appendCells(row,rn,values,schema,header=false){const cells=values.map((v,i)=>cellXml(colName(schema.last+i+1)+rn,v,header?schema.headerStyle:null)).join('');if(!cells)return row;let result=row.replace(/\bspans="[^"]*"/,'spans="1:'+(schema.last+titles.length)+'"');if(result.endsWith('/>'))return result.slice(0,-2)+'>'+cells+'</row>';return result.replace(/<\/row>$/,cells+'</row>');}
+function appendCells(row,rn,values,schema,header=false){const cells=values.map((v,i)=>cellXml(colName(schema.last+i+1)+rn,v,header?schema.headerStyle:null)).join('');if(!cells)return row;let result=row.replace(/\bspans="[^"]*"/,'spans="1:'+(schema.last+values.length)+'"');if(result.endsWith('/>'))return result.slice(0,-2)+'>'+cells+'</row>';return result.replace(/<\/row>$/,cells+'</row>');}
 function textStream(iterator){const it=iterator[Symbol.asyncIterator]();return new ReadableStream({async pull(controller){try{let chunk='';while(chunk.length<65536){const v=await it.next();if(v.done){if(chunk)controller.enqueue(enc.encode(chunk));controller.close();return;}chunk+=v.value;}controller.enqueue(enc.encode(chunk));}catch(e){controller.error(e);}}});}
 export async function exportWorkbook(data,progress=()=>{}){
-  if(!data.summary)throw Error('Сначала рассчитайте ABC.');const {zip,schema,headerRow,lastRow,sheetPath}=data,level=data.summary.options.level,exportTitles=titles.map(t=>level==='category'?t:t.replace('Доля категории','Доля в группе ABC')),newLast=colName(schema.last+titles.length),fullRange=`A${headerRow}:${newLast}${lastRow}`;
-  const widths=[22,24,23,24,22,24,23,24,26,48,14,24],cols=widths.map((w,i)=>`<col min="${schema.last+i+1}" max="${schema.last+i+1}" width="${w}" customWidth="1"/>`).join('');
+  if(!data.summary)throw Error('Сначала рассчитайте ABC.');const {zip,schema,headerRow,lastRow,sheetPath}=data,levels=data.multiSummary?.levels??[data.summary.options.level],level=levels[0],multi=levels.length>1;
+  const exportTitles=multi?['Продажи за 30 дней, шт.','Продажи за 30 дней, грн','Исключение из ABC','Статус данных','НОВИНКА',...levels.flatMap(k=>['ABC по шт.','ABC по грн','Доля, шт., %','Накопительная доля, шт., %','Доля, грн, %','Накопительная доля, грн, %'].map(t=>t+' — '+abcLevels[k]))]:titles.map(t=>level==='category'?t:t.replace('Доля категории','Доля в группе ABC'));
+  if(schema.last+exportTitles.length>16384)throw Error('Слишком много столбцов для Excel.');
+  const newLast=colName(schema.last+exportTitles.length),fullRange=`A${headerRow}:${newLast}${lastRow}`;
+  const widths=multi?[22,22,26,48,14,...levels.flatMap(()=>[32,32,36,39,36,39])]:[22,24,23,24,22,24,23,24,26,48,14,24],cols=widths.map((w,i)=>`<col min="${schema.last+i+1}" max="${schema.last+i+1}" width="${w}" customWidth="1"/>`).join('');
   async function* transform(){let buffer='',started=false,index=0,rowCounter=0;for await(const p of elements(await zip.stream(sheetPath),'row')){
     if(!p.element){buffer+=p.text;continue;}
     if(!started){buffer=buffer.replace(/<dimension\b[^>]*\bref="([A-Z]+\d+)(?::[A-Z]+\d+)?"[^>]*\/>/,`<dimension ref="$1:${newLast}${lastRow}"/>`);buffer=buffer.includes('</cols>')?buffer.replace('</cols>',cols+'</cols>'):buffer.replace('<sheetData>','<cols>'+cols+'</cols><sheetData>');started=true;}yield buffer;buffer='';
     const rn=Number(attr(p.text.slice(0,p.text.indexOf('>')+1),'r'))||rowCounter+1;rowCounter=rn;
     if(rn===headerRow){yield appendCells(p.text,rn,exportTitles,schema,true);continue;}
-    const r=data.rows[index];if(r&&r.row===rn){index++;yield appendCells(p.text,rn,[r.qty,r.qShare,r.qCum,r.qClass,r.money,r.mShare,r.mCum,r.mClass,r.exclusion,r.status,r.isNew?'ДА':'',abcLevels[level]],schema);if(index%10000===0)progress(`Запись ${index.toLocaleString('ru-RU')} строк Excel…`,Math.min(94,8+86*index/data.rows.length));}else yield p.text;
+    const r=data.rows[index];if(r&&r.row===rn){const i=index++;let values;if(multi){const missing=levels.filter(k=>!groupFor(r,k)).map(k=>abcLevels[k]);const status=[r.baseStatus,missing.length?'Не заполнено: '+missing.join(', '):''].filter(Boolean).join('; ');values=[r.qty,r.money,r.exclusion,status,r.isNew?'ДА':''];for(const k of levels){const saved=data.levelResults.get(k);values.push(savedClass(r,saved,'qClass',i),savedClass(r,saved,'mClass',i),savedNumber(saved.qShare[i]),savedNumber(saved.qCum[i]),savedNumber(saved.mShare[i]),savedNumber(saved.mCum[i]));}}else values=[r.qty,r.qShare,r.qCum,r.qClass,r.money,r.mShare,r.mCum,r.mClass,r.exclusion,r.status,r.isNew?'ДА':'',abcLevels[level]];yield appendCells(p.text,rn,values,schema);if(index%10000===0)progress(`Запись ${index.toLocaleString('ru-RU')} строк Excel…`,Math.min(94,8+86*index/data.rows.length));}else yield p.text;
   }if(index!==data.rows.length)throw Error('Ошибка сопоставления строк при выгрузке.');buffer=buffer.replace(/(<autoFilter\b[^>]*\bref=")[^"]*(")/,`$1${fullRange}$2`);yield buffer;}
   progress('Подготовка Excel…',5);const part=await compressedPart(sheetPath,textStream(transform())),changes=new Map([[sheetPath,part]]);
   // Keep the hidden Excel filter name consistent with the new sheet area.
@@ -181,5 +205,10 @@ export async function exportWorkbook(data,progress=()=>{}){
   const result=await zipBlob(zip,changes);progress('Excel готов',100);return result;
 }
 
-export function query(data,filters={}){const {category='',abcGroup='',q='',m='',search='',page=1,pageSize=50,sort='source'}=filters,term=normal(search);let list=data.rows.filter(r=>(!category||r.category===category)&&(!abcGroup||r.abcGroup===abcGroup)&&(!q||r.qClass===q)&&(!m||r.mClass===m)&&(!term||normal(r.code+' '+r.name).includes(term)));
-  if(sort==='qty')list.sort((a,b)=>(b.qty??-1)-(a.qty??-1)||a.row-b.row);else if(sort==='money')list.sort((a,b)=>(b.money??-1)-(a.money??-1)||a.row-b.row);const pages=Math.max(1,Math.ceil(list.length/pageSize)),p=Math.min(Math.max(1,page),pages);return {total:list.length,pages,page:p,rows:list.slice((p-1)*pageSize,p*pageSize)};}
+export function query(data,filters={}){
+  const {category='',abcGroup='',q='',m='',search='',page=1,pageSize=50,sort='source'}=filters,term=normal(search),level=filters.level??data.summary?.options.level,saved=data.levelResults?.get(level);
+  if(data.levelResults&&!saved)throw Error('Этот уровень ABC не рассчитан.');
+  const list=[];for(let i=0;i<data.rows.length;i++){const r=data.rows[i];if(category&&r.category!==category)continue;if(abcGroup&&(saved?groupFor(r,level):r.abcGroup)!==abcGroup)continue;if(q&&(saved?savedClass(r,saved,'qClass',i):r.qClass)!==q)continue;if(m&&(saved?savedClass(r,saved,'mClass',i):r.mClass)!==m)continue;if(term&&!normal(r.code+' '+r.name).includes(term))continue;list.push(i);}
+  if(sort==='qty')list.sort((a,b)=>(data.rows[b].qty??-1)-(data.rows[a].qty??-1)||data.rows[a].row-data.rows[b].row);else if(sort==='money')list.sort((a,b)=>(data.rows[b].money??-1)-(data.rows[a].money??-1)||data.rows[a].row-data.rows[b].row);
+  const pages=Math.max(1,Math.ceil(list.length/pageSize)),p=Math.min(Math.max(1,page),pages);return {total:list.length,pages,page:p,rows:list.slice((p-1)*pageSize,p*pageSize).map(i=>saved?rowForLevel(data.rows[i],saved,level,i):data.rows[i])};
+}
