@@ -30,7 +30,7 @@ export async function readZip(file){
   }
   async function raw(item){const h=view(new Uint8Array(await file.slice(item.offset,item.offset+30).arrayBuffer()));if(u32(h,0)!==0x04034b50)throw Error('Повреждён элемент XLSX.');const start=item.offset+30+u16(h,26)+u16(h,28);return file.slice(start,start+item.compressed);}
   async function stream(name){const item=entries.get(name);if(!item)throw Error('В XLSX не найден '+name);const src=(await raw(item)).stream();if(item.method===0)return src;if(item.method===8)return src.pipeThrough(new DecompressionStream('deflate-raw'));throw Error('Не поддерживается метод сжатия '+item.method);}
-  async function readText(name){return new Response(await stream(name)).text();}
+  async function readText(name){const reader=(await stream(name)).pipeThrough(new TextDecoderStream()).getReader();let result='';try{while(true){const {done,value}=await reader.read();if(done)return result;result+=value;}}finally{reader.releaseLock();}}
   return {file,entries,raw,stream,readText};
 }
 
@@ -77,7 +77,11 @@ function mapping(cells){
 function relativePath(target){if(target.startsWith('/'))return target.slice(1);return 'xl/'+target.replace(/^\.\//,'');}
 
 export async function parseWorkbook(file,progress=()=>{}){
-  progress('Чтение структуры Excel…',4);const zip=await readZip(file);const wb=await zip.readText('xl/workbook.xml'),rels=await zip.readText('xl/_rels/workbook.xml.rels');
+  progress('Копирование исходного Excel в память браузера…',2);
+  // Selected Files may be backed by an on-disk file that changes or becomes locked after parsing.
+  // Keep an immutable browser-local snapshot for later export; no data leaves the browser.
+  let snapshot;try{const bytes=await file.arrayBuffer();if(bytes.byteLength!==file.size)throw Error('Размер файла изменился');snapshot=new Blob([bytes],{type:file.type||'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});}catch(e){throw Error('Не удалось прочитать исходный Excel. Закройте файл в Excel, сохраните его локальную копию и загрузите снова. '+(e?.message||''));}
+  progress('Чтение структуры Excel…',4);const zip=await readZip(snapshot);const wb=await zip.readText('xl/workbook.xml'),rels=await zip.readText('xl/_rels/workbook.xml.rels');
   const sheets=[...wb.matchAll(/<sheet(?=[\s>])([^>]*)\/?\s*>/g)].map(x=>({name:attr(x[1],'name'),id:attr(x[1],'r:id')}));
   const sh=sheets.find(x=>normal(x.name)==='отчет'||normal(x.name)==='отчёт')??sheets[0];if(!sh)throw Error('В книге нет листов.');
   const relations=[...rels.matchAll(/<Relationship(?=[\s>])([^>]*)\/?\s*>/g)].map(m=>({id:attr(m[1],'Id'),target:attr(m[1],'Target'),type:attr(m[1],'Type')}));
@@ -169,7 +173,7 @@ function savedNumber(n){return Number.isNaN(n)?null:n;}
 function rowForLevel(r,saved,level,i){const abcGroup=groupFor(r,level);return {...r,abcGroup,qClass:savedClass(r,saved,'qClass',i),mClass:savedClass(r,saved,'mClass',i),qShare:savedNumber(saved.qShare[i]),qCum:savedNumber(saved.qCum[i]),mShare:savedNumber(saved.mShare[i]),mCum:savedNumber(saved.mCum[i]),status:[r.baseStatus,!abcGroup?'Не заполнено: '+abcLevels[level]:''].filter(Boolean).join('; ')};}
 
 const crcTable=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let j=0;j<8;j++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;});
-async function compressedPart(name,source){let crc=0xffffffff,size=0;const checksum=new TransformStream({transform(chunk,controller){for(let i=0;i<chunk.length;i++)crc=crcTable[(crc^chunk[i])&255]^(crc>>>8);size+=chunk.length;controller.enqueue(chunk);}});const blob=await new Response(source.pipeThrough(checksum).pipeThrough(new CompressionStream('deflate-raw'))).blob();return {name,method:8,crc:(crc^0xffffffff)>>>0,size,compressed:blob.size,blob,time:0,date:33};}
+async function compressedPart(name,source){let crc=0xffffffff,size=0;const checksum=new TransformStream({transform(chunk,controller){for(let i=0;i<chunk.length;i++)crc=crcTable[(crc^chunk[i])&255]^(crc>>>8);size+=chunk.length;controller.enqueue(chunk);}});const reader=source.pipeThrough(checksum).pipeThrough(new CompressionStream('deflate-raw')).getReader(),chunks=[];try{while(true){const {done,value}=await reader.read();if(done)break;chunks.push(value);}}catch(e){throw Error('Не удалось сформировать лист Excel ('+name+'): '+(e?.message||String(e)));}finally{reader.releaseLock();}const blob=new Blob(chunks);return {name,method:8,crc:(crc^0xffffffff)>>>0,size,compressed:blob.size,blob,time:0,date:33};}
 async function zipBlob(zip,replacements){const locals=[],central=[];let offset=0,cs=0;
   for(const [name,old] of zip.entries){const e=replacements.get(name)??{...old,blob:await zip.raw(old)},n=enc.encode(name),lh=new Uint8Array(30+n.length),lv=view(lh),ch=new Uint8Array(46+n.length),cv=view(ch);
     p32(lv,0,0x04034b50);p16(lv,4,20);p16(lv,6,0x800);p16(lv,8,e.method);p16(lv,10,e.time);p16(lv,12,e.date);p32(lv,14,e.crc);p32(lv,18,e.compressed);p32(lv,22,e.size);p16(lv,26,n.length);lh.set(n,30);
