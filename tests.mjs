@@ -49,3 +49,16 @@ test('new products are marked by inclusive numeric code, independent of ABC and 
   calculate(data,{a:80,b:95,newFrom:'1001'});assert.deepEqual(rows.map(r=>r.isNew),[false,false,true,true,false,false]);
   assert.equal(calculate(data,{a:80,b:95,newFrom:null}).newCount,0);assert.ok(rows.every(r=>!r.isNew));
 });
+
+test('all seven ABC levels group the same rows according to the chosen column',()=>{
+  const rows=[{...make('X',80,3,1),direction:'D1',group:'G1',subgroup1:'S1',subgroup2:'T1',brand:'B1'}, {...make('X',10,1,2),direction:'D1',group:'G2',subgroup1:'S2',subgroup2:'T2',brand:'B2'}, {...make('Y',10,10,3),direction:'D2',group:'G2',subgroup1:'S2',subgroup2:'T2',brand:'B2'}, {...make('Z',null,1,4),direction:'D2',group:'G3',subgroup1:'S3',subgroup2:'T3',brand:''}, {...make('Y',10000,1,5),name:'Уценка',direction:'D2',group:'G2',subgroup1:'S2',subgroup2:'T2',brand:'B2'}];
+  const data={duplicates:0,rows};
+  for(const [level,expected] of Object.entries({store:1,direction:2,category:3,group:3,subgroup1:3,subgroup2:3,brand:2})){
+    const s=calculate(data,{a:80,b:95,level,newFrom:'3'});
+    assert.equal(s.cats.length,expected,level);assert.equal(s.total.qty,3000,level);assert.equal(s.excluded.count,1);assert.equal(s.newCount,3);assert.equal(rows[3].qClass,'C');assert.equal(rows[4].qClass,'Уценка');
+    const grouped=rows.filter(r=>!r.exclusion&&r.abcGroup);for(const g of new Set(grouped.map(r=>r.abcGroup))){const matching=grouped.filter(r=>r.abcGroup===g);if(matching.some(r=>r.qty>0))assert.ok(Math.abs(matching.reduce((sum,r)=>sum+(r.qShare??0),0)-100)<1e-8,level);}
+    if(level==='store'){assert.deepEqual(rows.slice(0,3).map(r=>r.qClass),['A','B','B']);assert.equal(rows[0].qShare,80);assert.equal(rows[2].mClass,'A');}
+    if(level==='brand'){assert.equal(rows[0].qShare,100);assert.equal(rows[2].qShare,50);assert.equal(rows[3].qShare,null);assert.equal(query(data,{abcGroup:'B2'}).total,3);}
+  }
+  assert.throws(()=>calculate({...data,schema:{map:{category:1}}},{a:80,b:95,level:'brand'}),/не найден столбец/);
+});
