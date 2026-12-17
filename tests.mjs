@@ -37,3 +37,15 @@ test('markdown and marketing rows are separately marked and excluded from both A
   assert.equal(s.excluded.count,4);assert.deepEqual(s.excluded.types.map(x=>x.count),[2,1,1]);assert.equal(s.excluded.qty,1020000);
   assert.equal(query(data,{q:'Уценка'}).total,2);assert.equal(query(data,{q:'Маркетинг'}).total,1);assert.equal(exclusionFor({name:'Обычный товар',group:'Другая группа'}),'');
 });
+
+test('new products are marked by inclusive numeric code, independent of ABC and exclusions',()=>{
+  const rows=[{...make('X',1,5,1),code:'999'},{...make('X',0,10,2),code:'1000'},{...make('X',2,5,3),code:'001001'},{...make('X',1,10,4),code:'10000',group:'Товары для маркетинга'},{...make('X',1,10,5),code:'A1001'},{...make('X',5,1,6),code:'99'}];
+  const data={duplicates:0,rows};
+  calculate(data,{a:80,b:95});const classes=rows.map(r=>[r.qClass,r.mClass]);
+  const s=calculate(data,{a:80,b:95,newFrom:'1000'});
+  assert.deepEqual(rows.map(r=>r.isNew),[false,true,true,true,false,false]);assert.equal(s.newCount,3);assert.deepEqual(rows.map(r=>[r.qClass,r.mClass]),classes);
+  assert.equal(rows[1].qClass,'C');assert.equal(rows[3].qClass,'Маркетинг');
+  assert.throws(()=>calculate(data,{a:80,b:95,newFrom:''}),/начальный код/);assert.throws(()=>calculate(data,{a:80,b:95,newFrom:'12A'}),/начальный код/);
+  calculate(data,{a:80,b:95,newFrom:'1001'});assert.deepEqual(rows.map(r=>r.isNew),[false,false,true,true,false,false]);
+  assert.equal(calculate(data,{a:80,b:95,newFrom:null}).newCount,0);assert.ok(rows.every(r=>!r.isNew));
+});

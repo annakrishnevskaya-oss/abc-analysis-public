@@ -6,6 +6,8 @@ function attr(s,k){ const m=new RegExp('(?:^|\\s)'+k.replace(':','\\:')+'\\s*=\\
 function colNum(s){let n=0;for(const c of s)n=n*26+c.charCodeAt(0)-64;return n;}
 function colName(n){let s='';for(;n;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s;}
 const number = v => {if(v===null||v===undefined||String(v).trim()==='')return null;const n=typeof v==='number'?v:Number(String(v).trim().replace(/[\s\u00a0]/g,'').replace(',','.'));return Number.isFinite(n)?n:null;};
+// Product codes are compared numerically, not alphabetically (including leading zeros).
+const numericCode=v=>{const code=String(v??'').trim();return /^\d+$/.test(code)?BigInt(code):null;};
 const normal=s=>String(s??'').trim().toLowerCase().replace(/\s+/g,' ');
 const view = b => new DataView(b.buffer,b.byteOffset,b.byteLength);
 const u16=(v,p)=>v.getUint16(p,true),u32=(v,p)=>v.getUint32(p,true);
@@ -108,8 +110,11 @@ function classify(group,key,a,b){
 }
 export function calculate(data,options={a:80,b:95},progress=()=>{}){
   const {a,b}=options;if(!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<=a||b>=100)throw Error('Укажите границы: 0 < A < B < 100%.');
+  const newFrom=options.newFrom==null?null:numericCode(options.newFrom);
+  if(options.newFrom!=null&&newFrom===null)throw Error('Введите начальный код новинок — целое неотрицательное число.');
+  let newCount=0;
   const groups=new Map(),allCategories=new Set(),warnings={blankAvg:0,invalidAvg:0,missingPrice:0,missingCategory:0,duplicates:0},excluded={count:0,qty:0,money:0,types:exclusionLabels.map(label=>({label,count:0,qty:0,money:0}))};
-  for(const r of data.rows){r.exclusion=exclusionFor(r);r.qClass=r.mClass=r.exclusion||'—';r.qShare=r.qCum=r.mShare=r.mCum=null;const notes=[];const ordinary=!r.exclusion;
+  for(const r of data.rows){const code=newFrom===null?null:numericCode(r.code);r.isNew=code!==null&&code>=newFrom;if(r.isNew)newCount++;r.exclusion=exclusionFor(r);r.qClass=r.mClass=r.exclusion||'—';r.qShare=r.qCum=r.mShare=r.mCum=null;const notes=[];const ordinary=!r.exclusion;
     if(r.category)allCategories.add(r.category);
     if(!ordinary)notes.push('Исключено из ABC: '+r.exclusion);
     if(r.blankAvg){if(ordinary)warnings.blankAvg++;notes.push('Пустые средние продажи → 0');}
@@ -131,7 +136,7 @@ export function calculate(data,options={a:80,b:95},progress=()=>{}){
   cats.sort((x,y)=>y.money-x.money||x.category.localeCompare(y.category,'ru'));
   const total={count:data.rows.length-excluded.count,qty:0,money:0,q:[0,0,0,0],m:[0,0,0,0],qValue:[0,0,0,0],mValue:[0,0,0,0]};
   for(const r of data.rows){if(r.exclusion)continue;const qi=order.indexOf(r.qClass),mi=order.indexOf(r.mClass);total.q[qi]++;total.m[mi]++;total.qty+=r.qty??0;total.money+=r.money??0;total.qValue[qi]+=r.qty??0;total.mValue[mi]+=r.money??0;}
-  data.summary={cats,total,excluded,sourceCount:data.rows.length,allCategories:[...allCategories],warnings,options};progress('Расчёт завершён',100);return data.summary;
+  data.summary={cats,total,excluded,newCount,sourceCount:data.rows.length,allCategories:[...allCategories],warnings,options};progress('Расчёт завершён',100);return data.summary;
 }
 
 const crcTable=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let j=0;j<8;j++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;});
@@ -145,19 +150,19 @@ async function zipBlob(zip,replacements){const locals=[],central=[];let offset=0
   const end=new Uint8Array(22),ev=view(end);p32(ev,0,0x06054b50);p16(ev,8,central.length);p16(ev,10,central.length);p32(ev,12,cs);p32(ev,16,offset);
   if(offset+cs>0xffffffff)throw Error('Результат слишком большой для стандартного XLSX.');return new Blob([...locals,...central,end],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
-const titles=['Продажи за 30 дней, шт.','Доля категории, шт., %','Накопительная доля, шт., %','ABC по шт.','Продажи за 30 дней, грн','Доля категории, грн, %','Накопительная доля, грн, %','ABC по грн','Исключение из ABC','Статус данных'];
+const titles=['Продажи за 30 дней, шт.','Доля категории, шт., %','Накопительная доля, шт., %','ABC по шт.','Продажи за 30 дней, грн','Доля категории, грн, %','Накопительная доля, грн, %','ABC по грн','Исключение из ABC','Статус данных','НОВИНКА'];
 function cellXml(ref,value,style=null){if(value===null||value===undefined||value==='')return '';const s=style!==null?` s="${xml(style)}"`:'';if(typeof value==='number')return `<c r="${ref}"${s}><v>${Number(value.toPrecision(15))}</v></c>`;return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`;}
 function appendCells(row,rn,values,schema,header=false){const cells=values.map((v,i)=>cellXml(colName(schema.last+i+1)+rn,v,header?schema.headerStyle:null)).join('');if(!cells)return row;let result=row.replace(/\bspans="[^"]*"/,'spans="1:'+(schema.last+titles.length)+'"');if(result.endsWith('/>'))return result.slice(0,-2)+'>'+cells+'</row>';return result.replace(/<\/row>$/,cells+'</row>');}
 function textStream(iterator){const it=iterator[Symbol.asyncIterator]();return new ReadableStream({async pull(controller){try{let chunk='';while(chunk.length<65536){const v=await it.next();if(v.done){if(chunk)controller.enqueue(enc.encode(chunk));controller.close();return;}chunk+=v.value;}controller.enqueue(enc.encode(chunk));}catch(e){controller.error(e);}}});}
 export async function exportWorkbook(data,progress=()=>{}){
   if(!data.summary)throw Error('Сначала рассчитайте ABC.');const {zip,schema,headerRow,lastRow,sheetPath}=data,newLast=colName(schema.last+titles.length),fullRange=`A${headerRow}:${newLast}${lastRow}`;
-  const widths=[22,19,23,24,22,19,23,24,26,48],cols=widths.map((w,i)=>`<col min="${schema.last+i+1}" max="${schema.last+i+1}" width="${w}" customWidth="1"/>`).join('');
+  const widths=[22,19,23,24,22,19,23,24,26,48,14],cols=widths.map((w,i)=>`<col min="${schema.last+i+1}" max="${schema.last+i+1}" width="${w}" customWidth="1"/>`).join('');
   async function* transform(){let buffer='',started=false,index=0,rowCounter=0;for await(const p of elements(await zip.stream(sheetPath),'row')){
     if(!p.element){buffer+=p.text;continue;}
     if(!started){buffer=buffer.replace(/<dimension\b[^>]*\bref="([A-Z]+\d+)(?::[A-Z]+\d+)?"[^>]*\/>/,`<dimension ref="$1:${newLast}${lastRow}"/>`);buffer=buffer.includes('</cols>')?buffer.replace('</cols>',cols+'</cols>'):buffer.replace('<sheetData>','<cols>'+cols+'</cols><sheetData>');started=true;}yield buffer;buffer='';
     const rn=Number(attr(p.text.slice(0,p.text.indexOf('>')+1),'r'))||rowCounter+1;rowCounter=rn;
     if(rn===headerRow){yield appendCells(p.text,rn,titles,schema,true);continue;}
-    const r=data.rows[index];if(r&&r.row===rn){index++;yield appendCells(p.text,rn,[r.qty,r.qShare,r.qCum,r.qClass,r.money,r.mShare,r.mCum,r.mClass,r.exclusion,r.status],schema);if(index%10000===0)progress(`Запись ${index.toLocaleString('ru-RU')} строк Excel…`,Math.min(94,8+86*index/data.rows.length));}else yield p.text;
+    const r=data.rows[index];if(r&&r.row===rn){index++;yield appendCells(p.text,rn,[r.qty,r.qShare,r.qCum,r.qClass,r.money,r.mShare,r.mCum,r.mClass,r.exclusion,r.status,r.isNew?'ДА':''],schema);if(index%10000===0)progress(`Запись ${index.toLocaleString('ru-RU')} строк Excel…`,Math.min(94,8+86*index/data.rows.length));}else yield p.text;
   }if(index!==data.rows.length)throw Error('Ошибка сопоставления строк при выгрузке.');buffer=buffer.replace(/(<autoFilter\b[^>]*\bref=")[^"]*(")/,`$1${fullRange}$2`);yield buffer;}
   progress('Подготовка Excel…',5);const part=await compressedPart(sheetPath,textStream(transform())),changes=new Map([[sheetPath,part]]);
   // Keep the hidden Excel filter name consistent with the new sheet area.
