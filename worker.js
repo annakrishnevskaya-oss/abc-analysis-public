@@ -1,19 +1,23 @@
 let data = null;
 const progress = (message, percent) => postMessage({type:'progress', message, percent});
+const calculationProgress=(message,pct)=>progress(message,pct*.82);
+async function prepareReport(automatic){
+  try{const notify=automatic?(message,pct)=>progress(message,82+pct*.18):progress;postMessage({type:'export',blob:await exportWorkbook(data,notify)});}
+  catch(e){postMessage({type:'error',operation:'export',message:e?.message??String(e)});}
+}
 onmessage = async ({data: msg}) => {
   try {
-    if (msg.type === 'load') {
-      data = null;
-      data = await parseWorkbook(msg.file, progress);
-      postMessage({type:'ready',bundle:calculateMany(data,msg.options,progress)});
-    } else if (msg.type === 'calculate') {
-      if (!data) throw Error('Сначала загрузите Excel.');
-      postMessage({type:'ready',bundle:calculateMany(data,msg.options,progress)});
+    if (msg.type === 'load'||msg.type === 'calculate') {
+      if(msg.type==='load'){data=null;data=await parseWorkbook(msg.file,calculationProgress);}
+      if(!data)throw Error('Сначала загрузите Excel.');
+      const bundle=calculateMany(data,msg.options,calculationProgress);
+      postMessage({type:'ready',bundle});
+      await prepareReport(true);
     } else if (msg.type === 'query') {
       if(data?.summary)postMessage({type:'rows',id:msg.id,...query(data,msg.filters)});
     } else if (msg.type === 'export') {
       if (!data?.summary) throw Error('Сначала рассчитайте ABC.');
-      postMessage({type:'export',blob:await exportWorkbook(data,progress)});
+      await prepareReport(false);
     }
   } catch(e) { postMessage({type:'error',operation:msg.type,message:e?.message??String(e)}); }
 };

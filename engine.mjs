@@ -56,6 +56,8 @@ function rowCells(row,strings,only=null){
     cells.set(col,{value,style:attr(m[1],'s')});
   }return cells;
 }
+// Only these original columns are retained in the downloadable report, in this order.
+export const reportColumns=[['code','Код товара',14],['name','Наименование товара',48],['direction','Направление ИМ',23],['category','Категория ИМ',25],['group','Группа ИМ',25],['subgroup1','Подгруппа 1 ИМ',25],['subgroup2','Подгруппа 2',25],['brand','Бренд',22],['subgroup3','Подгруппа 3 ИМ',25],['alternatives','Группа альтернатив ИМ',24],['manager','Менеджер ИМ',28]];
 function mapping(cells){
   const map={},headers={};let last=0;
   for(const [col,cell] of cells){const h=normal(cell.value);last=Math.max(last,col);headers[col]=cell.value;
@@ -68,6 +70,9 @@ function mapping(cells){
     if(/^(подгруппа|підгрупа)\s*1(?: (?:им|ім))?$/.test(h))map.subgroup1=col;
     if(/^(подгруппа|підгрупа)\s*2(?: (?:им|ім))?$/.test(h))map.subgroup2=col;
     if(h==='бренд'||h==='brand')map.brand=col;
+    if(/^(подгруппа|підгрупа)\s*3(?: (?:им|ім))?$/.test(h))map.subgroup3=col;
+    if(h==='группа альтернатив им'||h==='группа альтернатив'||h==='група альтернатив ім'||h==='група альтернатив')map.alternatives=col;
+    if(h==='менеджер им'||h==='менеджер ім'||h==='менеджер')map.manager=col;
     if(h==='цена реализации'||h==='ціна реалізації')map.price=col;
     if(h.startsWith('средняя продажа им')||h.startsWith('средние продажи')||h.startsWith('середній продаж'))map.avg=col;
   }
@@ -96,11 +101,11 @@ export async function parseWorkbook(file,progress=()=>{}){
     const category=String(get('category')??'').trim(),name=String(get('name')??''),direction=String(get('direction')??'').trim(),group=String(get('group')??'').trim(),subgroup1=String(get('subgroup1')??'').trim(),subgroup2=String(get('subgroup2')??'').trim(),brand=String(get('brand')??'').trim(),rawAvg=get('avg'),rawPrice=get('price');
     const avg=number(rawAvg),price=number(rawPrice),blankAvg=rawAvg===null||String(rawAvg).trim()==='',blankPrice=rawPrice===null||String(rawPrice).trim()==='';
     const dup=seen.has(code+'\0'+category);duplicates+=dup?1:0;seen.add(code+'\0'+category);
-    rows.push({row:rn,code,name,category,direction,group,subgroup1,subgroup2,brand,avg,price,blankAvg,blankPrice,dup});
+    rows.push({row:rn,code,name,category,direction,group,subgroup1,subgroup2,brand,avg,price,blankAvg,blankPrice,dup,sourceValues:reportColumns.map(([key])=>get(key))});
     if(++processed%10000===0)progress(`Прочитано ${processed.toLocaleString('ru-RU')} товаров…`,Math.min(67,18+processed/5500));
   }
   if(!schema)throw Error('Структура файла не соответствует шаблону. Проверьте столбцы «Категория ИМ», «Группа ИМ», код, название, цену и средние продажи.');if(!rows.length)throw Error('Нет строк с кодами товаров.');
-  return {zip,wb,sh,sheetPath,schema,headerRow,rows,lastRow,duplicates};
+  return {sh,sheetPath,schema,headerRow,rows,lastRow,duplicates};
 }
 
 const order=['A','B','C','—'];
@@ -185,28 +190,35 @@ async function zipBlob(zip,replacements){const locals=[],central=[];let offset=0
 }
 const titles=['Продажи за 30 дней, шт.','Доля категории, шт., %','Накопительная доля, шт., %','ABC по шт.','Продажи за 30 дней, грн','Доля категории, грн, %','Накопительная доля, грн, %','ABC по грн','Исключение из ABC','Статус данных','НОВИНКА','Уровень ABC'];
 function cellXml(ref,value,style=null){if(value===null||value===undefined||value==='')return '';const s=style!==null?` s="${xml(style)}"`:'';if(typeof value==='number')return `<c r="${ref}"${s}><v>${Number(value.toPrecision(15))}</v></c>`;return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`;}
-function appendCells(row,rn,values,schema,header=false){const cells=values.map((v,i)=>cellXml(colName(schema.last+i+1)+rn,v,header?schema.headerStyle:null)).join('');if(!cells)return row;let result=row.replace(/\bspans="[^"]*"/,'spans="1:'+(schema.last+values.length)+'"');if(result.endsWith('/>'))return result.slice(0,-2)+'>'+cells+'</row>';return result.replace(/<\/row>$/,cells+'</row>');}
 function textStream(iterator){const it=iterator[Symbol.asyncIterator]();return new ReadableStream({async pull(controller){try{let chunk='';while(chunk.length<65536){const v=await it.next();if(v.done){if(chunk)controller.enqueue(enc.encode(chunk));controller.close();return;}chunk+=v.value;}controller.enqueue(enc.encode(chunk));}catch(e){controller.error(e);}}});}
+const spreadsheetNs='http://schemas.openxmlformats.org/spreadsheetml/2006/main',relationshipNs='http://schemas.openxmlformats.org/officeDocument/2006/relationships',packageNs='http://schemas.openxmlformats.org/package/2006/relationships',xmlDeclaration='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+function workbookParts(fullRange){return new Map([
+  ['[Content_Types].xml',xmlDeclaration+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'],
+  ['_rels/.rels',xmlDeclaration+`<Relationships xmlns="${packageNs}"><Relationship Id="rId1" Type="${relationshipNs}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+  ['xl/workbook.xml',xmlDeclaration+`<workbook xmlns="${spreadsheetNs}" xmlns:r="${relationshipNs}"><bookViews><workbookView/></bookViews><sheets><sheet name="Отчет" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'Отчет'!${fullRange.replace(/([A-Z]+)([0-9]+)/g,'$$$1$$$2')}</definedName></definedNames></workbook>`],
+  ['xl/_rels/workbook.xml.rels',xmlDeclaration+`<Relationships xmlns="${packageNs}"><Relationship Id="rId1" Type="${relationshipNs}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${relationshipNs}/styles" Target="styles.xml"/></Relationships>`],
+  ['xl/styles.xml',xmlDeclaration+`<styleSheet xmlns="${spreadsheetNs}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFC00000"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF147D73"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`]
+]);}
 export async function exportWorkbook(data,progress=()=>{}){
-  if(!data.summary)throw Error('Сначала рассчитайте ABC.');const {zip,schema,headerRow,lastRow,sheetPath}=data,levels=data.multiSummary?.levels??[data.summary.options.level],level=levels[0],multi=levels.length>1;
+  if(!data.summary)throw Error('Сначала рассчитайте ABC.');const levels=data.multiSummary?.levels??[data.summary.options.level],level=levels[0],multi=levels.length>1;
   const exportTitles=multi?['Продажи за 30 дней, шт.','Продажи за 30 дней, грн','Исключение из ABC','Статус данных','НОВИНКА',...levels.flatMap(k=>['ABC по шт.','ABC по грн','Доля, шт., %','Накопительная доля, шт., %','Доля, грн, %','Накопительная доля, грн, %'].map(t=>t+' — '+abcLevels[k]))]:titles.map(t=>level==='category'?t:t.replace('Доля категории','Доля в группе ABC'));
-  if(schema.last+exportTitles.length>16384)throw Error('Слишком много столбцов для Excel.');
-  const newLast=colName(schema.last+exportTitles.length),fullRange=`A${headerRow}:${newLast}${lastRow}`;
-  const widths=multi?[22,22,26,48,14,...levels.flatMap(()=>[32,32,36,39,36,39])]:[22,24,23,24,22,24,23,24,26,48,14,24],cols=widths.map((w,i)=>`<col min="${schema.last+i+1}" max="${schema.last+i+1}" width="${w}" customWidth="1"/>`).join('');
-  async function* transform(){let buffer='',started=false,index=0,rowCounter=0;for await(const p of elements(await zip.stream(sheetPath),'row')){
-    if(!p.element){buffer+=p.text;continue;}
-    if(!started){buffer=buffer.replace(/<dimension\b[^>]*\bref="([A-Z]+\d+)(?::[A-Z]+\d+)?"[^>]*\/>/,`<dimension ref="$1:${newLast}${lastRow}"/>`);buffer=buffer.includes('</cols>')?buffer.replace('</cols>',cols+'</cols>'):buffer.replace('<sheetData>','<cols>'+cols+'</cols><sheetData>');started=true;}yield buffer;buffer='';
-    const rn=Number(attr(p.text.slice(0,p.text.indexOf('>')+1),'r'))||rowCounter+1;rowCounter=rn;
-    if(rn===headerRow){yield appendCells(p.text,rn,exportTitles,schema,true);continue;}
-    const r=data.rows[index];if(r&&r.row===rn){const i=index++;let values;if(multi){const missing=levels.filter(k=>!groupFor(r,k)).map(k=>abcLevels[k]);const status=[r.baseStatus,missing.length?'Не заполнено: '+missing.join(', '):''].filter(Boolean).join('; ');values=[r.qty,r.money,r.exclusion,status,r.isNew?'ДА':''];for(const k of levels){const saved=data.levelResults.get(k);values.push(savedClass(r,saved,'qClass',i),savedClass(r,saved,'mClass',i),savedNumber(saved.qShare[i]),savedNumber(saved.qCum[i]),savedNumber(saved.mShare[i]),savedNumber(saved.mCum[i]));}}else values=[r.qty,r.qShare,r.qCum,r.qClass,r.money,r.mShare,r.mCum,r.mClass,r.exclusion,r.status,r.isNew?'ДА':'',abcLevels[level]];yield appendCells(p.text,rn,values,schema);if(index%10000===0)progress(`Запись ${index.toLocaleString('ru-RU')} строк Excel…`,Math.min(94,8+86*index/data.rows.length));}else yield p.text;
-  }if(index!==data.rows.length)throw Error('Ошибка сопоставления строк при выгрузке.');buffer=buffer.replace(/(<autoFilter\b[^>]*\bref=")[^"]*(")/,`$1${fullRange}$2`);yield buffer;}
-  progress('Подготовка Excel…',5);const part=await compressedPart(sheetPath,textStream(transform())),changes=new Map([[sheetPath,part]]);
-  // Keep the hidden Excel filter name consistent with the new sheet area.
-  const newWB=data.wb.replace(/(<definedName\b[^>]*name="_xlnm\._FilterDatabase"[^>]*>)([\s\S]*?)(<\/definedName>)/g,(all,open,val,close)=>{
-    const local=attr(open,'localSheetId'),sheetIndex=[...data.wb.matchAll(/<sheet(?=[\s>])([^>]*)\/?\s*>/g)].findIndex(m=>attr(m[1],'r:id')===data.sh.id);if(Number(local)!==sheetIndex)return all;const i=val.lastIndexOf('!');return i<0?all:open+val.slice(0,i+1)+`$A$${headerRow}:$${newLast}$${lastRow}`+close;
-  });
-  if(newWB!==data.wb)changes.set('xl/workbook.xml',await compressedPart('xl/workbook.xml',new Blob([newWB]).stream()));
-  const result=await zipBlob(zip,changes);progress('Excel готов',100);return result;
+  const headers=[...reportColumns.map(c=>c[1]),...exportTitles],last=colName(headers.length),n=data.rows.length;
+  if(headers.length>16384||n+1>1048576)throw Error('Размер отчёта превышает лимит Excel.');
+  const fullRange=`A1:${last}${n+1}`,widths=[...reportColumns.map(c=>c[2]),...(multi?[22,22,26,48,14,...levels.flatMap(()=>[32,32,36,39,36,39])]:[22,24,23,24,22,24,23,24,26,48,14,24])],cols=widths.map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join(''),colNames=headers.map((_,i)=>colName(i+1));
+  function valuesFor(r,i){
+    const source=r.sourceValues??reportColumns.map(([key])=>r[key]??null);
+    if(!multi)return [...source,r.qty,r.qShare,r.qCum,r.qClass,r.money,r.mShare,r.mCum,r.mClass,r.exclusion,r.status,r.isNew?'ДА':'',abcLevels[level]];
+    const missing=levels.filter(k=>!groupFor(r,k)).map(k=>abcLevels[k]),status=[r.baseStatus,missing.length?'Не заполнено: '+missing.join(', '):''].filter(Boolean).join('; '),values=[...source,r.qty,r.money,r.exclusion,status,r.isNew?'ДА':''];
+    for(const k of levels){const saved=data.levelResults.get(k);values.push(savedClass(r,saved,'qClass',i),savedClass(r,saved,'mClass',i),savedNumber(saved.qShare[i]),savedNumber(saved.qCum[i]),savedNumber(saved.mShare[i]),savedNumber(saved.mCum[i]));}return values;
+  }
+  async function* transform(){
+    yield xmlDeclaration+`<worksheet xmlns="${spreadsheetNs}"><dimension ref="${fullRange}"/><sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/><selection pane="topRight" activeCell="C1" sqref="C1"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/><selection pane="bottomRight" activeCell="C2" sqref="C2"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${cols}</cols><sheetData><row r="1" ht="48" customHeight="1">${headers.map((value,i)=>cellXml(colNames[i]+'1',value,i<reportColumns.length?'1':'2')).join('')}</row>`;
+    for(let i=0;i<n;i++){const rn=i+2,values=valuesFor(data.rows[i],i);yield `<row r="${rn}">${values.map((v,j)=>cellXml(colNames[j]+rn,v)).join('')}</row>`;if((i+1)%10000===0)progress(`Запись ${(i+1).toLocaleString('ru-RU')} строк отчёта…`,Math.min(96,5+91*(i+1)/n));}
+    yield `</sheetData><autoFilter ref="${fullRange}"/></worksheet>`;
+  }
+  progress('Формирование отчёта…',5);const sheetPath='xl/worksheets/sheet1.xml',sheet=await compressedPart(sheetPath,textStream(transform())),parts=new Map();
+  for(const [name,content] of workbookParts(fullRange))parts.set(name,await compressedPart(name,new Blob([content]).stream()));parts.set(sheetPath,sheet);
+  const result=await zipBlob({entries:parts},parts);progress('Отчёт готов',100);return result;
 }
 
 export function query(data,filters={}){

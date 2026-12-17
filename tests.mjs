@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculate,calculateMany,query,exclusionFor} from './engine.mjs';
+import {calculate,calculateMany,query,exclusionFor,reportColumns,exportWorkbook,readZip} from './engine.mjs';
 const make=(category,avg,price,row)=>({row,category,code:String(row),name:'Товар '+row,avg,price,blankAvg:avg===null,blankPrice:price===null,dup:false});
 
 test('30 days, categories and independent ranking',()=>{
@@ -74,4 +74,12 @@ test('multi-level results match independent calculations, remain separate and re
   assert.throws(()=>calculateMany(data,{...opts,levels:[]}),/хотя бы один/);
   assert.throws(()=>calculateMany({...data,schema:{map:{category:1}}},{...opts,levels:['store','brand']}),/не найден столбец/);
   calculateMany(data,{...opts,levels:['brand'],newFrom:null});assert.equal(data.levelResults.size,1);assert.throws(()=>query(data,{level:'store'}),/не рассчитан/);assert.ok(rows.every(r=>!r.isNew));
+});
+
+test('new report includes exactly the requested 11 source columns and computed values',async()=>{
+  const row={...make('Категория',1,12,1),code:'0001',brand:'Brand',sourceValues:['0001','Наименование','Направление','Категория','Группа','Подгруппа 1','Подгруппа 2','Brand','Подгруппа 3',123,'Менеджер']};
+  const data={duplicates:0,rows:[row]};calculateMany(data,{a:80,b:95,levels:['store','brand'],newFrom:'1'});
+  const zip=await readZip(await exportWorkbook(data)),sheet=await zip.readText('xl/worksheets/sheet1.xml');
+  assert.equal(zip.entries.size,6);assert.deepEqual(reportColumns.map(c=>c[1]),['Код товара','Наименование товара','Направление ИМ','Категория ИМ','Группа ИМ','Подгруппа 1 ИМ','Подгруппа 2','Бренд','Подгруппа 3 ИМ','Группа альтернатив ИМ','Менеджер ИМ']);
+  assert.match(sheet,/<c r="K1"[^>]*>.*?Менеджер ИМ/);assert.match(sheet,/<c r="L1"[^>]*>.*?Продажи за 30 дней, шт\./);assert.match(sheet,/<c r="A2" t="inlineStr">.*?0001/);assert.match(sheet,/<c r="J2"><v>123<\/v>/);assert.match(sheet,/<c r="K2"[^>]*>.*?Менеджер/);assert.match(sheet,/<autoFilter ref="A1:AB2"/);assert.ok(!sheet.includes('Цена реализации'));assert.ok(sheet.includes('ABC по шт. — Бренд'));
 });
