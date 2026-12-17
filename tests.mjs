@@ -76,10 +76,13 @@ test('multi-level results match independent calculations, remain separate and re
   calculateMany(data,{...opts,levels:['brand'],newFrom:null});assert.equal(data.levelResults.size,1);assert.throws(()=>query(data,{level:'store'}),/не рассчитан/);assert.ok(rows.every(r=>!r.isNew));
 });
 
-test('new report includes exactly the requested 11 source columns and computed values',async()=>{
+test('report has one sheet per selected ABC level and exactly 14 columns on every sheet',async()=>{
   const row={...make('Категория',1,12,1),code:'0001',brand:'Brand',sourceValues:['0001','Наименование','Направление','Категория','Группа','Подгруппа 1','Подгруппа 2','Brand','Подгруппа 3',123,'Менеджер']};
   const data={duplicates:0,rows:[row]};calculateMany(data,{a:80,b:95,levels:['store','brand'],newFrom:'1'});
-  const zip=await readZip(await exportWorkbook(data)),sheet=await zip.readText('xl/worksheets/sheet1.xml');
-  assert.equal(zip.entries.size,6);assert.deepEqual(reportColumns.map(c=>c[1]),['Код товара','Наименование товара','Направление ИМ','Категория ИМ','Группа ИМ','Подгруппа 1 ИМ','Подгруппа 2','Бренд','Подгруппа 3 ИМ','Группа альтернатив ИМ','Менеджер ИМ']);
-  assert.match(sheet,/<c r="K1"[^>]*>.*?Менеджер ИМ/);assert.match(sheet,/<c r="L1"[^>]*>.*?Продажи за 30 дней, шт\./);assert.match(sheet,/<c r="A2" t="inlineStr">.*?0001/);assert.match(sheet,/<c r="J2"><v>123<\/v>/);assert.match(sheet,/<c r="K2"[^>]*>.*?Менеджер/);assert.match(sheet,/<autoFilter ref="A1:AB2"/);assert.ok(!sheet.includes('Цена реализации'));assert.ok(sheet.includes('ABC по шт. — Бренд'));
+  const zip=await readZip(await exportWorkbook(data)),wb=await zip.readText('xl/workbook.xml'),strings=await zip.readText('xl/sharedStrings.xml');
+  const table=[...strings.matchAll(/<si><t[^>]*>(.*?)<\/t><\/si>/g)].map(m=>m[1]);
+  assert.equal(zip.entries.size,8);assert.match(wb,/<sheet name="Магазин Итого" sheetId="1"/);assert.match(wb,/<sheet name="Бренд" sheetId="2"/);
+  const expected=['Код товара','Наименование товара','Направление ИМ','Категория ИМ','Группа ИМ','Подгруппа 1 ИМ','Подгруппа 2','Бренд','Подгруппа 3 ИМ','Группа альтернатив ИМ','Менеджер ИМ','ABC по шт.','ABC по грн','НОВИНКА'];
+  for(let i=1;i<=2;i++){const sheet=await zip.readText(`xl/worksheets/sheet${i}.xml`);const headers=[...sheet.matchAll(/<c r="[A-N]1"[^>]* t="s"><v>(\d+)<\/v><\/c>/g)].map(m=>table[+m[1]]);assert.deepEqual(headers,expected);assert.match(sheet,/<autoFilter ref="A1:N2"/);assert.match(sheet,/<c r="J2"><v>123<\/v>/);const value=ref=>table[+sheet.match(new RegExp(`<c r="${ref}" t="s"><v>(\\d+)<\\/v><\\/c>`))[1]];assert.equal(value('A2'),'0001');assert.equal(value('K2'),'Менеджер');assert.equal(value('L2'),'A');assert.equal(value('M2'),'A');assert.equal(value('N2'),'ДА');}
+  calculateMany(data,{a:80,b:95,levels:['category'],newFrom:null});const one=await readZip(await exportWorkbook(data));assert.match(await one.readText('xl/workbook.xml'),/<sheet name="Категория ИМ"/);assert.ok(!one.entries.has('xl/worksheets/sheet2.xml'));assert.ok(!(await one.readText('xl/worksheets/sheet1.xml')).includes('r="N2"'));
 });
