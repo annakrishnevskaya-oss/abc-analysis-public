@@ -59,23 +59,31 @@ function rowCells(row,strings,only=null){
 }
 // Only these original columns are retained in the downloadable report, in this order.
 export const reportColumns=[['code','Код товара',14],['name','Наименование товара',48],['direction','Направление ИМ',23],['category','Категория ИМ',25],['group','Группа ИМ',25],['subgroup1','Подгруппа 1 ИМ',25],['subgroup2','Подгруппа 2',25],['brand','Бренд',22],['subgroup3','Подгруппа 3 ИМ',25],['alternatives','Группа альтернатив ИМ',24],['manager','Менеджер ИМ',28]];
-function mapping(cells){
-  const map={},headers={};let last=0;
+export function mapping(cells){
+  const map={},headers={},priorities={};let last=0;
+  // The source template starts with the eleven IM fields in A–K. Later columns
+  // can have the same or shortened headers but contain a different classification.
+  // Prefer A–K, then the exact template header, then the first recognized alias.
+  function prefer(key,col,h){
+    const index=reportColumns.findIndex(([k])=>k===key);
+    const priority=index<0?0:(col===index+1?4:0)+(h===normal(reportColumns[index][1])?2:0);
+    if(map[key]==null||priority>priorities[key]){map[key]=col;priorities[key]=priority;}
+  }
   for(const [col,cell] of cells){const h=normal(cell.value);last=Math.max(last,col);headers[col]=cell.value;
     if(h.startsWith('abc по шт.')||h.startsWith('abc по грн'))throw Error('Это уже обработанный файл ABC. Загрузите исходный отчёт без вычисленных столбцов.');
-    if(h==='код товара'||h==='код товару'||h==='sku')map.code=col;
-    if(h==='наименование товара'||h==='назва товару'||h==='наименование')map.name=col;
-    if(h==='направление им'||h==='напрямок ім')map.direction=col;
-    if(h==='категория им'||h==='категория'||h==='категорія ім'||h==='категорія')map.category=col;
-    if(h==='группа им'||h==='группа'||h==='група ім'||h==='група')map.group=col;
-    if(/^(подгруппа|підгрупа)\s*1(?: (?:им|ім))?$/.test(h))map.subgroup1=col;
-    if(/^(подгруппа|підгрупа)\s*2(?: (?:им|ім))?$/.test(h))map.subgroup2=col;
-    if(h==='бренд'||h==='brand')map.brand=col;
-    if(/^(подгруппа|підгрупа)\s*3(?: (?:им|ім))?$/.test(h))map.subgroup3=col;
-    if(h==='группа альтернатив им'||h==='группа альтернатив'||h==='група альтернатив ім'||h==='група альтернатив'){if(map.alternatives==null||col===10)map.alternatives=col;}
-    if(h==='менеджер им'||h==='менеджер ім'||h==='менеджер')map.manager=col;
-    if(h==='цена реализации'||h==='ціна реалізації')map.price=col;
-    if(h.startsWith('средняя продажа им')||h.startsWith('средние продажи')||h.startsWith('середній продаж'))map.avg=col;
+    if(h==='код товара'||h==='код товару'||h==='sku')prefer('code',col,h);
+    if(h==='наименование товара'||h==='назва товару'||h==='наименование')prefer('name',col,h);
+    if(h==='направление им'||h==='напрямок ім')prefer('direction',col,h);
+    if(h==='категория им'||h==='категория'||h==='категорія ім'||h==='категорія')prefer('category',col,h);
+    if(h==='группа им'||h==='группа'||h==='група ім'||h==='група')prefer('group',col,h);
+    if(/^(подгруппа|підгрупа)\s*1(?: (?:им|ім))?$/.test(h))prefer('subgroup1',col,h);
+    if(/^(подгруппа|підгрупа)\s*2(?: (?:им|ім))?$/.test(h))prefer('subgroup2',col,h);
+    if(h==='бренд'||h==='brand')prefer('brand',col,h);
+    if(/^(подгруппа|підгрупа)\s*3(?: (?:им|ім))?$/.test(h))prefer('subgroup3',col,h);
+    if(h==='группа альтернатив им'||h==='группа альтернатив'||h==='група альтернатив ім'||h==='група альтернатив')prefer('alternatives',col,h);
+    if(h==='менеджер им'||h==='менеджер ім'||h==='менеджер')prefer('manager',col,h);
+    if(h==='цена реализации'||h==='ціна реалізації')prefer('price',col,h);
+    if(h.startsWith('средняя продажа им')||h.startsWith('средние продажи')||h.startsWith('середній продаж'))prefer('avg',col,h);
   }
   if(!['code','name','category','group','price','avg'].every(k=>map[k]))return null;
   return {map,headers,last,headerStyle:cells.get(map.avg)?.style};

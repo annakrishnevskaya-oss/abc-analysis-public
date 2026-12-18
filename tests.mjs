@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculate,calculateMany,query,exclusionFor,reportColumns,exportWorkbook,readZip,unavailableAverage} from './engine.mjs';
+import {calculate,calculateMany,query,exclusionFor,reportColumns,exportWorkbook,readZip,unavailableAverage,mapping} from './engine.mjs';
 const make=(category,avg,price,row)=>({row,category,code:String(row),name:'Товар '+row,avg,price,blankAvg:avg===null,blankPrice:price===null,dup:false});
 
 test('30 days, categories and independent ranking',()=>{
@@ -105,4 +105,16 @@ test('alternative identifiers preserve original numeric XML and number format on
   const zip=await readZip(await exportWorkbook(data));
   for(const i of [1,2])assert.match(await zip.readText(`xl/worksheets/sheet${i}.xml`),/<c r="J2" s="3"><v>1234567890123456<\/v><\/c>/);
   assert.match(await zip.readText('xl/styles.xml'),/<numFmt numFmtId="164" formatCode="000000"\/>/);
+});
+
+
+test('original IM columns A–K win over alternate classifications appended at the end',()=>{
+  const headers=new Map(reportColumns.map(([,label],i)=>[i+1,{value:label}]));
+  headers.set(20,{value:'Цена реализации'});headers.set(21,{value:'Средняя продажа ИМ в целом за 1 день'});
+  for(const [col,label] of [[111,'Категория'],[112,'Группа'],[113,'Подгруппа 1'],[114,'Подгруппа 3'],[115,'Группа альтернатив'],[116,'Категория ИМ'],[117,'Группа ИМ'],[118,'Бренд'],[119,'Код товара']])headers.set(col,{value:label});
+  const {map}=mapping(headers);for(const [i,[key]] of reportColumns.entries())assert.equal(map[key],i+1,key);
+  assert.equal(map.price,20);assert.equal(map.avg,21);
+  // If the original template columns are rearranged, favor full IM headers.
+  const rearranged=new Map([...headers].filter(([i])=>![4,5].includes(i)));rearranged.set(120,{value:'Категория ИМ'});rearranged.set(121,{value:'Группа ИМ'});
+  assert.equal(mapping(rearranged).map.category,116);assert.equal(mapping(rearranged).map.group,117);
 });
