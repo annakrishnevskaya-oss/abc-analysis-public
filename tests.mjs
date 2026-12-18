@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculate,calculateMany,query,exclusionFor,reportColumns,exportWorkbook,readZip} from './engine.mjs';
+import {calculate,calculateMany,query,exclusionFor,reportColumns,exportWorkbook,readZip,unavailableAverage} from './engine.mjs';
 const make=(category,avg,price,row)=>({row,category,code:String(row),name:'Товар '+row,avg,price,blankAvg:avg===null,blankPrice:price===null,dup:false});
 
 test('30 days, categories and independent ranking',()=>{
@@ -76,13 +76,23 @@ test('multi-level results match independent calculations, remain separate and re
   calculateMany(data,{...opts,levels:['brand'],newFrom:null});assert.equal(data.levelResults.size,1);assert.throws(()=>query(data,{level:'store'}),/не рассчитан/);assert.ok(rows.every(r=>!r.isNew));
 });
 
-test('report has one sheet per selected ABC level and exactly 14 columns on every sheet',async()=>{
+test('report has one sheet per selected ABC level and exactly 16 columns on every sheet',async()=>{
   const row={...make('Категория',1,12,1),code:'0001',brand:'Brand',sourceValues:['0001','Наименование','Направление','Категория','Группа','Подгруппа 1','Подгруппа 2','Brand','Подгруппа 3',123,'Менеджер']};
   const data={duplicates:0,rows:[row]};calculateMany(data,{a:80,b:95,levels:['store','brand'],newFrom:'1'});
   const zip=await readZip(await exportWorkbook(data)),wb=await zip.readText('xl/workbook.xml'),strings=await zip.readText('xl/sharedStrings.xml');
   const table=[...strings.matchAll(/<si><t[^>]*>(.*?)<\/t><\/si>/g)].map(m=>m[1]);
   assert.equal(zip.entries.size,8);assert.match(wb,/<sheet name="Магазин Итого" sheetId="1"/);assert.match(wb,/<sheet name="Бренд" sheetId="2"/);
-  const expected=['Код товара','Наименование товара','Направление ИМ','Категория ИМ','Группа ИМ','Подгруппа 1 ИМ','Подгруппа 2','Бренд','Подгруппа 3 ИМ','Группа альтернатив ИМ','Менеджер ИМ','ABC по шт.','ABC по грн','НОВИНКА'];
-  for(let i=1;i<=2;i++){const sheet=await zip.readText(`xl/worksheets/sheet${i}.xml`);const headers=[...sheet.matchAll(/<c r="[A-N]1"[^>]* t="s"><v>(\d+)<\/v><\/c>/g)].map(m=>table[+m[1]]);assert.deepEqual(headers,expected);assert.match(sheet,/<autoFilter ref="A1:N2"/);assert.match(sheet,/<c r="J2"><v>123<\/v>/);const value=ref=>table[+sheet.match(new RegExp(`<c r="${ref}" t="s"><v>(\\d+)<\\/v><\\/c>`))[1]];assert.equal(value('A2'),'0001');assert.equal(value('K2'),'Менеджер');assert.equal(value('L2'),'A');assert.equal(value('M2'),'A');assert.equal(value('N2'),'ДА');}
-  calculateMany(data,{a:80,b:95,levels:['category'],newFrom:null});const one=await readZip(await exportWorkbook(data));assert.match(await one.readText('xl/workbook.xml'),/<sheet name="Категория ИМ"/);assert.ok(!one.entries.has('xl/worksheets/sheet2.xml'));assert.ok(!(await one.readText('xl/worksheets/sheet1.xml')).includes('r="N2"'));
+  const expected=['Код товара','Наименование товара','Направление ИМ','Категория ИМ','Группа ИМ','Подгруппа 1 ИМ','Подгруппа 2','Бренд','Подгруппа 3 ИМ','Группа альтернатив ИМ','Менеджер ИМ','Средние продажи','ABC по шт.','ABC по грн','НОВИНКА','Проверьте средние продажи'];
+  for(let i=1;i<=2;i++){const sheet=await zip.readText(`xl/worksheets/sheet${i}.xml`);const headers=[...sheet.matchAll(/<c r="[A-P]1"[^>]* t="s"><v>(\d+)<\/v><\/c>/g)].map(m=>table[+m[1]]);assert.deepEqual(headers,expected);assert.match(sheet,/<autoFilter ref="A1:P2"/);assert.match(sheet,/<c r="J2"><v>123<\/v>/);const value=ref=>table[+sheet.match(new RegExp(`<c r="${ref}" t="s"><v>(\\d+)<\\/v><\\/c>`))[1]];assert.equal(value('A2'),'0001');assert.equal(value('K2'),'Менеджер');assert.match(sheet,/<c r="L2"><v>1<\/v>/);assert.equal(value('M2'),'A');assert.equal(value('N2'),'A');assert.equal(value('O2'),'ДА');assert.ok(!sheet.includes('r="P2"'));}
+  calculateMany(data,{a:80,b:95,levels:['category'],newFrom:null});const one=await readZip(await exportWorkbook(data));assert.match(await one.readText('xl/workbook.xml'),/<sheet name="Категория ИМ"/);assert.ok(!one.entries.has('xl/worksheets/sheet2.xml'));assert.ok(!(await one.readText('xl/worksheets/sheet1.xml')).includes('r="O2"'));
+});
+
+test('NA sales get C and preserve the original value plus a warning on every sheet',async()=>{
+  const raws=['н/д','#Н/Д','#N/A',' N/A ',' Н / Д ',null,0,2,'ошибка'];
+  const rows=raws.map((raw,i)=>({...make(i===4?'':'X',typeof raw==='number'?raw:null,10,i+1),rawAvg:raw,blankAvg:raw===null,brand:'B'}));rows.push({...make('X',null,10,10),rawAvg:'#N/A',blankAvg:false,name:'Уценка',brand:'B'});
+  const data={duplicates:0,rows};const levels=['category','brand'];const bundle=calculateMany(data,{a:80,b:95,levels});
+  for(const level of levels){const r=query(data,{level,pageSize:100}).rows;assert.deepEqual(r.slice(0,7).map(x=>[x.qClass,x.mClass]),Array(7).fill(['C','C']));assert.deepEqual(r.slice(0,5).map(x=>x.avgUnavailable),Array(5).fill(true));assert.ok(!r[5].avgUnavailable&&!r[6].avgUnavailable);assert.equal(r[8].qClass,'—');assert.equal(r[9].qClass,'Уценка');assert.equal(bundle.summaries[level].warnings.unavailableAvg,5);}
+  assert.ok(unavailableAverage('#Н/Д'));assert.ok(!unavailableAverage('н/д товар'));
+  const zip=await readZip(await exportWorkbook(data)),table=[...(await zip.readText('xl/sharedStrings.xml')).matchAll(/<si><t[^>]*>(.*?)<\/t><\/si>/g)].map(m=>m[1]);
+  for(const i of [1,2]){const sheet=await zip.readText(`xl/worksheets/sheet${i}.xml`);const val=ref=>{const m=sheet.match(new RegExp(`<c r="${ref}" t="s"><v>(\\d+)<\\/v><\\/c>`));return m?table[+m[1]]:null};assert.equal(val('L2'),'н/д');assert.equal(val('M2'),'C');assert.equal(val('N2'),'C');assert.equal(val('P2'),'ДА');assert.equal(val('L4'),'#N/A');assert.equal(val('P4'),'ДА');assert.equal(val('P7'),null);assert.equal(val('P8'),null);assert.equal(val('P11'),'ДА');}
 });
