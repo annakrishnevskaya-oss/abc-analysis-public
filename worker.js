@@ -7,7 +7,10 @@ async function prepareReport(automatic){
 }
 onmessage = async ({data: msg}) => {
   try {
-    if (msg.type === 'load'||msg.type === 'calculate') {
+    if(msg.type==='inspect'){
+      data=null;data=await parseInput(msg.file,msg.source,progress);
+      postMessage({type:'input-ready',hasCategory:!!data.schema.map.category,count:data.rows.length});
+    } else if (msg.type === 'load'||msg.type === 'calculate') {
       if(msg.type==='load'){data=null;data=await parseInput(msg.file,msg.source,calculationProgress);}
       if(!data)throw Error('Сначала загрузите Excel.');
       const bundle=calculateMany(data,msg.options,calculationProgress);

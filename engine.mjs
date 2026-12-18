@@ -59,7 +59,9 @@ function rowCells(row,strings,only=null){
 }
 // Only these original columns are retained in the downloadable report, in this order.
 export const reportColumns=[['code','Код товара',14],['name','Наименование товара',48],['direction','Направление ИМ',23],['category','Категория ИМ',25],['group','Группа ИМ',25],['subgroup1','Подгруппа 1 ИМ',25],['subgroup2','Подгруппа 2',25],['brand','Бренд',22],['subgroup3','Подгруппа 3 ИМ',25],['alternatives','Группа альтернатив ИМ',24],['manager','Менеджер ИМ',28]];
-export const utilityColumns=[['code','Товар',14],['name','Наименование',48],['direction','Направление ИМ',23],['group','Группа ИМ',25],['subgroup2','Подгруппа 2',25],['brand','Бренд',22],['rawQty','Количество',18],['rawMoney','Сумма ЦР1',20]];
+export const utilityColumns=[['code','Товар',14],['name','Наименование',48],['direction','Направление ИМ',23],['category','Категория ИМ',25],['group','Группа ИМ',25],['subgroup2','Подгруппа 2',25],['brand','Бренд',22],['rawQty','Количество',18],['rawMoney','Сумма ЦР1',20]];
+// Category was added in the new template; older utility exports remain valid.
+function utilitySourceColumns(schema){return utilityColumns.filter(([key])=>key!=='category'||!schema||!!schema.map.category);}
 function utilityMapping(cells){
   const map={},headers={};let last=0;
   for(const [col,cell] of cells){const h=normal(cell.value);last=Math.max(last,col);headers[col]=cell.value;
@@ -67,14 +69,14 @@ function utilityMapping(cells){
     const entry=utilityColumns.find(([,label])=>normal(label)===h);
     if(entry&&map[entry[0]]==null)map[entry[0]]=col;
   }
-  if(!utilityColumns.every(([key])=>map[key]))return null;
+  if(!utilityColumns.every(([key])=>key==='category'||map[key]))return null;
   return {map,headers,last};
 }
-function utilityRow(get,rn,seen){
+function utilityRow(get,rn,seen,schema){
   const code=String(get('code')??'').trim();if(!code)return null;
-  const name=String(get('name')??''),direction=String(get('direction')??'').trim(),group=String(get('group')??'').trim(),subgroup2=String(get('subgroup2')??'').trim(),brand=String(get('brand')??'').trim();
+  const name=String(get('name')??''),direction=String(get('direction')??'').trim(),category=String(get('category')??'').trim(),group=String(get('group')??'').trim(),subgroup2=String(get('subgroup2')??'').trim(),brand=String(get('brand')??'').trim();
   const rawQty=get('rawQty'),rawMoney=get('rawMoney'),dup=seen.has(code);seen.add(code);
-  return {row:rn,code,name,direction,group,subgroup2,brand,rawQty,rawMoney,dup,sourceValues:utilityColumns.map(([key])=>{const value=get(key);return key==='rawQty'||key==='rawMoney'?number(value)??value:value;})};
+  return {row:rn,code,name,direction,category,group,subgroup2,brand,rawQty,rawMoney,dup,sourceValues:utilitySourceColumns(schema).map(([key])=>{const value=get(key);return key==='rawQty'||key==='rawMoney'?number(value)??value:value;})};
 }
 export function parseUtilityText(text,progress=()=>{}){
   const rows=[],seen=new Set();let schema=null,headerRow=0,duplicates=0,lastRow=0;
@@ -86,7 +88,7 @@ export function parseUtilityText(text,progress=()=>{}){
     // The exported utility surrounds the actual table with timestamps. Never treat them as SKUs.
     if(cells.slice(1).every(v=>!v.trim())&&/^\d{1,2}\.\d{1,2}\.\d{4}\s+\d{1,2}:\d{2}:\d{2}\s*$/.test(cells[0].trim()))continue;
     if(!String(getCol(schema.map.code)??'').trim()||cells.length<Math.max(...Object.values(schema.map)))throw Error('Утилита: проверьте структуру строки '+rn+' (код товара или столбцы отсутствуют).');
-    const r=utilityRow(key=>getCol(schema.map[key]),rn,seen);if(!r)continue;rows.push(r);duplicates+=r.dup?1:0;
+    const r=utilityRow(key=>getCol(schema.map[key]),rn,seen,schema);if(!r)continue;rows.push(r);duplicates+=r.dup?1:0;
     if(rows.length%10000===0)progress('Прочитано '+rows.length.toLocaleString('ru-RU')+' товаров…',Math.min(67,18+rows.length/5500));
   }
   if(!schema)throw Error('Не найдены столбцы утилиты: Товар, Наименование, Направление ИМ, Группа ИМ, Подгруппа 2, Бренд, Количество, Сумма ЦР1. Используйте шаблон.');
@@ -161,7 +163,7 @@ export async function parseWorkbook(file,progress=()=>{},source='net'){
   for await(const p of elements(await zip.stream(sheetPath),'row')){
     if(!p.element){if(!schema)prefix+=p.text;continue;}const tag=p.text.slice(0,p.text.indexOf('>')+1),rn=Number(attr(tag,'r'))||lastRow+1;lastRow=rn;
     if(!schema){if(rn>30)throw Error(source==='utility'?'Не найдены обязательные столбцы утилиты. Используйте Excel-шаблон.':'Не найдены обязательные столбцы: код товара, наименование, категория ИМ, группа ИМ, цена реализации и средняя продажа ИМ.');schema=(source==='utility'?utilityMapping:mapping)(rowCells(p.text,strings));if(schema){headerRow=rn;only=new Set(Object.values(schema.map));alternativeDefaultStyle=defaultColumnStyle(prefix,schema.map.alternatives);prefix='';}continue;}
-    const c=rowCells(p.text,strings,only),get=k=>c.get(schema.map[k])?.value??null,code=String(get('code')??'').trim();if(source==='utility'){if(!code){if(utilityColumns.some(([key])=>String(get(key)??'').trim()))throw Error('Утилита: отсутствует код товара в строке '+rn);continue;}const r=utilityRow(get,rn,seen);rows.push(r);duplicates+=r.dup?1:0;if(++processed%10000===0)progress(`Прочитано ${processed.toLocaleString('ru-RU')} товаров…`,Math.min(67,18+processed/5500));continue;}if(!code)continue;
+    const c=rowCells(p.text,strings,only),get=k=>c.get(schema.map[k])?.value??null,code=String(get('code')??'').trim();if(source==='utility'){if(!code){if(utilityColumns.some(([key])=>String(get(key)??'').trim()))throw Error('Утилита: отсутствует код товара в строке '+rn);continue;}const r=utilityRow(get,rn,seen,schema);rows.push(r);duplicates+=r.dup?1:0;if(++processed%10000===0)progress(`Прочитано ${processed.toLocaleString('ru-RU')} товаров…`,Math.min(67,18+processed/5500));continue;}if(!code)continue;
     const category=String(get('category')??'').trim(),name=String(get('name')??''),direction=String(get('direction')??'').trim(),group=String(get('group')??'').trim(),subgroup1=String(get('subgroup1')??'').trim(),subgroup2=String(get('subgroup2')??'').trim(),brand=String(get('brand')??'').trim(),rawAvg=get('avg'),rawPrice=get('price');
     const avg=number(rawAvg),price=number(rawPrice),blankAvg=rawAvg===null||String(rawAvg).trim()==='',blankPrice=rawPrice===null||String(rawPrice).trim()==='';
     const dup=seen.has(code+'\0'+category);duplicates+=dup?1:0;seen.add(code+'\0'+category);
@@ -193,7 +195,7 @@ function validateLevel(data,level){
 }
 export function calculate(data,options={a:80,b:95},progress=()=>{}){
   const {a,b}=options;if(!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<=a||b>=100)throw Error('Укажите границы: 0 < A < B < 100%.');
-  const utility=data.source==='utility',level=options.level??(utility?'group':'category');validateLevel(data,level);data.levelResults=null;data.multiSummary=null;
+  const utility=data.source==='utility',level=options.level??(utility&&!data.schema?.map.category?'group':'category');validateLevel(data,level);data.levelResults=null;data.multiSummary=null;
   const newFrom=options.newFrom==null?null:numericCode(options.newFrom);
   if(options.newFrom!=null&&newFrom===null)throw Error('Введите начальный код новинок — целое неотрицательное число.');
   let newCount=0;
@@ -232,7 +234,7 @@ export function calculate(data,options={a:80,b:95},progress=()=>{}){
 
 // Cache compact per-level results instead of duplicating the original workbook rows.
 export function calculateMany(data,options={a:80,b:95},progress=()=>{}){
-  const levels=[...new Set(options.levels??[options.level??(data.source==='utility'?'group':'category')])];
+  const levels=[...new Set(options.levels??[options.level??(data.source==='utility'&&!data.schema?.map.category?'group':'category')])];
   if(!levels.length)throw Error('Выберите хотя бы один уровень ABC.');
   levels.forEach(level=>validateLevel(data,level));
   const levelResults=new Map(),summaries={},n=data.rows.length;
@@ -290,7 +292,7 @@ function workbookParts(fullRange,levels,alternativeStyles){
   ['xl/styles.xml',xmlDeclaration+`<styleSheet xmlns="${spreadsheetNs}">${alternativeStyles.numFmtXml}<fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFC00000"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF147D73"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${3+alternativeStyles.extraXfs.length}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>${alternativeStyles.extraXfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`]
 ]);}
 export async function exportWorkbook(data,progress=()=>{}){
-  if(!data.summary)throw Error('Сначала рассчитайте ABC.');const utility=data.source==='utility',sourceColumns=utility?utilityColumns:reportColumns,levels=data.multiSummary?.levels??[data.summary.options.level],headers=[...sourceColumns.map(c=>c[1]),...(utility?titles.slice(1,4):titles)],last=colName(headers.length),n=data.rows.length;
+  if(!data.summary)throw Error('Сначала рассчитайте ABC.');const utility=data.source==='utility',sourceColumns=utility?utilitySourceColumns(data.schema):reportColumns,levels=data.multiSummary?.levels??[data.summary.options.level],headers=[...sourceColumns.map(c=>c[1]),...(utility?titles.slice(1,4):titles)],last=colName(headers.length),n=data.rows.length;
   if(n+1>1048576)throw Error('Размер отчёта превышает лимит Excel.');
   const fullRange=`A1:${last}${n+1}`,widths=[...sourceColumns.map(c=>c[2]),...(utility?[24,24,14]:[20,24,24,14,30])],cols=widths.map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join(''),colNames=headers.map((_,i)=>colName(i+1));
   // Excel shared strings are reused over all sheets, substantially reducing file size for multiple ABC levels.
