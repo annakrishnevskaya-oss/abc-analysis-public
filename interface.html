@@ -19,7 +19,10 @@
 </main>
 <script>
 const workerSource=__WORKER_SOURCE__;
-const $=id=>document.getElementById(id); const fmt=(n,d=0)=>n===null||n===undefined?'—':new Intl.NumberFormat('ru-RU',{maximumFractionDigits:d,minimumFractionDigits:0}).format(n);const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+const $=id=>document.getElementById(id);
+// The template is a code-only asset; download it through the same browser-local Blob mechanism as the report.
+const templateLink=$('templateLink');try{const encoded=templateLink.getAttribute('href').split(',')[1],bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));templateLink.href=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));}catch(e){/* retain the embedded data link as a fallback */}
+ const fmt=(n,d=0)=>n===null||n===undefined?'—':new Intl.NumberFormat('ru-RU',{maximumFractionDigits:d,minimumFractionDigits:0}).format(n);const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 let source='net',worker=null,file=null,loaded=false,busy=false,summary=null,bundle=null,page=1,pages=1,requestId=0,url=null,exportBlob=null,timer=null,stale=false;
 function err(msg){$('error').textContent=msg;$('error').style.display=msg?'block':'none';}
 function show(id,visible){$(id).classList.toggle('hidden',!visible)}
