@@ -138,7 +138,7 @@ export function calculate(data,options={a:80,b:95},progress=()=>{}){
     r.abcGroup=groupFor(r,level);if(r.abcGroup)allCategories.add(r.abcGroup);
     if(!ordinary)notes.push('Исключено из ABC: '+r.exclusion);
     r.avgUnavailable=unavailableAverage(r.rawAvg);
-    if(r.avgUnavailable){if(ordinary)warnings.unavailableAvg++;notes.push('Проверьте средние продажи: н/д → 0');}
+    if(r.avgUnavailable){if(ordinary)warnings.unavailableAvg++;notes.push('Проверьте форматы и средние продажи: н/д → 0');}
     else if(r.blankAvg){if(ordinary)warnings.blankAvg++;notes.push('Пустые средние продажи → 0');}
     else if(r.avg===null||r.avg<0){if(ordinary)warnings.invalidAvg++;notes.push('Некорректные средние продажи');}
     const avg=r.blankAvg||r.avgUnavailable?0:r.avg;
@@ -191,7 +191,7 @@ async function zipBlob(zip,replacements){const locals=[],central=[];let offset=0
   const end=new Uint8Array(22),ev=view(end);p32(ev,0,0x06054b50);p16(ev,8,central.length);p16(ev,10,central.length);p32(ev,12,cs);p32(ev,16,offset);
   if(offset+cs>0xffffffff)throw Error('Результат слишком большой для стандартного XLSX.');return new Blob([...locals,...central,end],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
-const titles=['Средние продажи','ABC по шт.','ABC по грн','НОВИНКА','Проверьте средние продажи'];
+const titles=['Средние продажи','ABC по шт.','ABC по грн','НОВИНКА','Проверьте форматы и средние продажи'];
 function cellXml(ref,value,style,shared){if(value===null||value===undefined||value==='')return '';const s=style!=null?` s="${xml(style)}"`:'';if(typeof value==='number')return `<c r="${ref}"${s}><v>${Number(value.toPrecision(15))}</v></c>`;return `<c r="${ref}"${s} t="s"><v>${shared(String(value))}</v></c>`;}
 function textStream(iterator){const it=iterator[Symbol.asyncIterator]();return new ReadableStream({async pull(controller){try{let chunk='';while(chunk.length<65536){const v=await it.next();if(v.done){if(chunk)controller.enqueue(enc.encode(chunk));controller.close();return;}chunk+=v.value;}controller.enqueue(enc.encode(chunk));}catch(e){controller.error(e);}}});}
 const spreadsheetNs='http://schemas.openxmlformats.org/spreadsheetml/2006/main',relationshipNs='http://schemas.openxmlformats.org/officeDocument/2006/relationships',packageNs='http://schemas.openxmlformats.org/package/2006/relationships',xmlDeclaration='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
