@@ -96,3 +96,13 @@ test('NA sales get C and preserve the original value plus a warning on every she
   const zip=await readZip(await exportWorkbook(data)),table=[...(await zip.readText('xl/sharedStrings.xml')).matchAll(/<si><t[^>]*>(.*?)<\/t><\/si>/g)].map(m=>m[1]);
   for(const i of [1,2]){const sheet=await zip.readText(`xl/worksheets/sheet${i}.xml`);const val=ref=>{const m=sheet.match(new RegExp(`<c r="${ref}" t="s"><v>(\\d+)<\\/v><\\/c>`));return m?table[+m[1]]:null};assert.equal(val('L2'),'н/д');assert.equal(val('M2'),'C');assert.equal(val('N2'),'C');assert.equal(val('P2'),'ДА');assert.equal(val('L4'),'#N/A');assert.equal(val('P4'),'ДА');assert.equal(val('P7'),null);assert.equal(val('P8'),null);assert.equal(val('P11'),'ДА');}
 });
+
+test('alternative identifiers preserve original numeric XML and number format on every ABC sheet',async()=>{
+  const sourceValues=['1','Товар','D','X','G','S','T','B','S3',1234567890123456,'M'];
+  const row={...make('X',1,12,1),brand:'B',sourceValues,alternativeRaw:'1234567890123456',alternativeType:'n',alternativeStyle:'5'};
+  const data={duplicates:0,rows:[row],numberFormats:Array.from({length:6},(_,i)=>i===5?{id:164,code:'000000'}:{id:0})};
+  calculateMany(data,{a:80,b:95,levels:['store','brand']});
+  const zip=await readZip(await exportWorkbook(data));
+  for(const i of [1,2])assert.match(await zip.readText(`xl/worksheets/sheet${i}.xml`),/<c r="J2" s="3"><v>1234567890123456<\/v><\/c>/);
+  assert.match(await zip.readText('xl/styles.xml'),/<numFmt numFmtId="164" formatCode="000000"\/>/);
+});

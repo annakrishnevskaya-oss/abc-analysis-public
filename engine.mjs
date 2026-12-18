@@ -54,7 +54,7 @@ function rowCells(row,strings,only=null){
     const ref=attr(m[1],'r'),col=ref?colNum(ref.match(/^[A-Z]+/)[0]):seq+1;seq=col;
     if(only&&!only.has(col))continue;const t=attr(m[1],'t'),content=m[2]??'',v=content.match(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/)?.[1];
     let value=null;if(t==='s'&&v!==undefined)value=strings[Number(v)]??null;else if(t==='inlineStr')value=richText(content);else if(v!==undefined)value=t==='str'||t==='e'||t==='b'?unxml(v):number(v);
-    cells.set(col,{value,style:attr(m[1],'s')});
+    cells.set(col,{value,style:attr(m[1],'s'),type:t,raw:v===undefined?null:unxml(v)});
   }return cells;
 }
 // Only these original columns are retained in the downloadable report, in this order.
@@ -72,7 +72,7 @@ function mapping(cells){
     if(/^(подгруппа|підгрупа)\s*2(?: (?:им|ім))?$/.test(h))map.subgroup2=col;
     if(h==='бренд'||h==='brand')map.brand=col;
     if(/^(подгруппа|підгрупа)\s*3(?: (?:им|ім))?$/.test(h))map.subgroup3=col;
-    if(h==='группа альтернатив им'||h==='группа альтернатив'||h==='група альтернатив ім'||h==='група альтернатив')map.alternatives=col;
+    if(h==='группа альтернатив им'||h==='группа альтернатив'||h==='група альтернатив ім'||h==='група альтернатив'){if(map.alternatives==null||col===10)map.alternatives=col;}
     if(h==='менеджер им'||h==='менеджер ім'||h==='менеджер')map.manager=col;
     if(h==='цена реализации'||h==='ціна реалізації')map.price=col;
     if(h.startsWith('средняя продажа им')||h.startsWith('средние продажи')||h.startsWith('середній продаж'))map.avg=col;
@@ -80,6 +80,14 @@ function mapping(cells){
   if(!['code','name','category','group','price','avg'].every(k=>map[k]))return null;
   return {map,headers,last,headerStyle:cells.get(map.avg)?.style};
 }
+// Read the original Excel number formats, so an identifier displayed with leading zeros
+// or a custom format is displayed the same way in the generated report.
+function parseNumberFormats(styles){
+  const custom=new Map();for(const m of styles.matchAll(/<numFmt(?=[\s/>])([^>]*)>/g)){const id=Number(attr(m[1],'numFmtId')),code=attr(m[1],'formatCode');if(Number.isInteger(id)&&code!==null)custom.set(id,code);}
+  const xfs=styles.match(/<cellXfs(?:\s[^>]*)?>([\s\S]*?)<\/cellXfs>/)?.[1]??'';
+  return [...xfs.matchAll(/<xf(?=[\s/>])([^>]*)>/g)].map(m=>{const id=Number(attr(m[1],'numFmtId')??0);return {id,code:custom.get(id)??null};});
+}
+function defaultColumnStyle(prefix,index){let style=null;for(const m of prefix.matchAll(/<col(?=[\s/>])([^>]*)>/g)){const min=Number(attr(m[1],'min')),max=Number(attr(m[1],'max'));if(index>=min&&index<=max&&attr(m[1],'style')!==null)style=attr(m[1],'style');}return style;}
 function relativePath(target){if(target.startsWith('/'))return target.slice(1);return 'xl/'+target.replace(/^\.\//,'');}
 
 export async function parseWorkbook(file,progress=()=>{}){
@@ -94,19 +102,21 @@ export async function parseWorkbook(file,progress=()=>{}){
   const sheetPath=relativePath(relations.find(r=>r.id===sh.id)?.target??'worksheets/sheet1.xml');
   const shared=relations.find(r=>r.type?.endsWith('/sharedStrings'));let strings=[];
   if(shared||zip.entries.has('xl/sharedStrings.xml')){progress('Чтение текстовых значений…',10);for await(const p of elements(await zip.stream(shared?relativePath(shared.target):'xl/sharedStrings.xml'),'si'))if(p.element)strings.push(richText(p.text));}
-  progress('Чтение строк отчёта…',18);let schema=null,headerRow=0,rows=[],lastRow=0,processed=0,seen=new Set(),duplicates=0,only=null;
+  const stylesRel=relations.find(r=>r.type?.endsWith('/styles'));const stylePath=stylesRel?relativePath(stylesRel.target):'xl/styles.xml';const numberFormats=zip.entries.has(stylePath)?parseNumberFormats(await zip.readText(stylePath)):[];
+  progress('Чтение строк отчёта…',18);let schema=null,headerRow=0,rows=[],lastRow=0,processed=0,seen=new Set(),duplicates=0,only=null,prefix='',alternativeDefaultStyle=null;
   for await(const p of elements(await zip.stream(sheetPath),'row')){
-    if(!p.element)continue;const tag=p.text.slice(0,p.text.indexOf('>')+1),rn=Number(attr(tag,'r'))||lastRow+1;lastRow=rn;
-    if(!schema){if(rn>30)throw Error('Не найдены обязательные столбцы: код товара, наименование, категория ИМ, группа ИМ, цена реализации и средняя продажа ИМ.');schema=mapping(rowCells(p.text,strings));if(schema){headerRow=rn;only=new Set(Object.values(schema.map));}continue;}
+    if(!p.element){if(!schema)prefix+=p.text;continue;}const tag=p.text.slice(0,p.text.indexOf('>')+1),rn=Number(attr(tag,'r'))||lastRow+1;lastRow=rn;
+    if(!schema){if(rn>30)throw Error('Не найдены обязательные столбцы: код товара, наименование, категория ИМ, группа ИМ, цена реализации и средняя продажа ИМ.');schema=mapping(rowCells(p.text,strings));if(schema){headerRow=rn;only=new Set(Object.values(schema.map));alternativeDefaultStyle=defaultColumnStyle(prefix,schema.map.alternatives);prefix='';}continue;}
     const c=rowCells(p.text,strings,only),get=k=>c.get(schema.map[k])?.value??null,code=String(get('code')??'').trim();if(!code)continue;
     const category=String(get('category')??'').trim(),name=String(get('name')??''),direction=String(get('direction')??'').trim(),group=String(get('group')??'').trim(),subgroup1=String(get('subgroup1')??'').trim(),subgroup2=String(get('subgroup2')??'').trim(),brand=String(get('brand')??'').trim(),rawAvg=get('avg'),rawPrice=get('price');
     const avg=number(rawAvg),price=number(rawPrice),blankAvg=rawAvg===null||String(rawAvg).trim()==='',blankPrice=rawPrice===null||String(rawPrice).trim()==='';
     const dup=seen.has(code+'\0'+category);duplicates+=dup?1:0;seen.add(code+'\0'+category);
-    rows.push({row:rn,code,name,category,direction,group,subgroup1,subgroup2,brand,rawAvg,avg,price,blankAvg,blankPrice,dup,sourceValues:reportColumns.map(([key])=>get(key))});
+    const alt=c.get(schema.map.alternatives),altStyle=alt?.style??alternativeDefaultStyle??'0';
+    rows.push({row:rn,code,name,category,direction,group,subgroup1,subgroup2,brand,rawAvg,avg,price,blankAvg,blankPrice,dup,alternativeRaw:alt?.raw??null,alternativeType:alt?.type??null,alternativeStyle:altStyle,sourceValues:reportColumns.map(([key])=>get(key))});
     if(++processed%10000===0)progress(`Прочитано ${processed.toLocaleString('ru-RU')} товаров…`,Math.min(67,18+processed/5500));
   }
   if(!schema)throw Error('Структура файла не соответствует шаблону. Проверьте столбцы «Категория ИМ», «Группа ИМ», код, название, цену и средние продажи.');if(!rows.length)throw Error('Нет строк с кодами товаров.');
-  return {sh,sheetPath,schema,headerRow,rows,lastRow,duplicates};
+  return {sh,sheetPath,schema,headerRow,rows,lastRow,duplicates,numberFormats};
 }
 
 const order=['A','B','C','—'];
@@ -133,7 +143,7 @@ export function calculate(data,options={a:80,b:95},progress=()=>{}){
   const newFrom=options.newFrom==null?null:numericCode(options.newFrom);
   if(options.newFrom!=null&&newFrom===null)throw Error('Введите начальный код новинок — целое неотрицательное число.');
   let newCount=0;
-  const groups=new Map(),allCategories=new Set(),warnings={blankAvg:0,unavailableAvg:0,invalidAvg:0,missingPrice:0,missingCategory:0,duplicates:0},excluded={count:0,qty:0,money:0,types:exclusionLabels.map(label=>({label,count:0,qty:0,money:0}))};
+  const groups=new Map(),allCategories=new Set(),warnings={blankAvg:0,unavailableAvg:0,invalidAvg:0,missingPrice:0,missingCategory:0,duplicates:0,missingAlternatives:!!data.schema&&!data.schema.map.alternatives},excluded={count:0,qty:0,money:0,types:exclusionLabels.map(label=>({label,count:0,qty:0,money:0}))};
   for(const r of data.rows){const code=newFrom===null?null:numericCode(r.code);r.isNew=code!==null&&code>=newFrom;if(r.isNew)newCount++;r.exclusion=exclusionFor(r);r.qClass=r.mClass=r.exclusion||'—';r.qShare=r.qCum=r.mShare=r.mCum=null;const notes=[];const ordinary=!r.exclusion;
     r.abcGroup=groupFor(r,level);if(r.abcGroup)allCategories.add(r.abcGroup);
     if(!ordinary)notes.push('Исключено из ABC: '+r.exclusion);
@@ -193,33 +203,49 @@ async function zipBlob(zip,replacements){const locals=[],central=[];let offset=0
 }
 const titles=['Средние продажи','ABC по шт.','ABC по грн','НОВИНКА','Проверьте форматы и средние продажи'];
 function cellXml(ref,value,style,shared){if(value===null||value===undefined||value==='')return '';const s=style!=null?` s="${xml(style)}"`:'';if(typeof value==='number')return `<c r="${ref}"${s}><v>${Number(value.toPrecision(15))}</v></c>`;return `<c r="${ref}"${s} t="s"><v>${shared(String(value))}</v></c>`;}
+function alternativeCellXml(ref,value,row,style,shared){
+  const raw=row.alternativeRaw,type=row.alternativeType,sty=style==null?'':` s="${style}"`;
+  if(raw!=null){
+    if((type==null||type==='n')&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw))return `<c r="${ref}"${sty}><v>${xml(raw)}</v></c>`;
+    if((type==='b'||type==='e'||type==='d'))return `<c r="${ref}"${sty} t="${type}"><v>${xml(raw)}</v></c>`;
+  }
+  return cellXml(ref,value,style,shared);
+}
+function alternativeExportStyles(data){
+  const styleMap=new Map(),numFormats=[],formats=new Map(),extraXfs=[];
+  for(const row of data.rows){const key=row.alternativeStyle;if(key==null||styleMap.has(key))continue;const src=data.numberFormats?.[Number(key)];if(!src||!src.id){styleMap.set(key,null);continue;}
+    let id=src.id;if(src.code!=null){if(!formats.has(src.code)){const next=164+numFormats.length;formats.set(src.code,next);numFormats.push({id:next,code:src.code});}id=formats.get(src.code);}else if(id>=164){styleMap.set(key,null);continue;}
+    const index=3+extraXfs.length;extraXfs.push(`<xf numFmtId="${id}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`);styleMap.set(key,index);
+  }
+  const numFmtXml=numFormats.length?`<numFmts count="${numFormats.length}">${numFormats.map(f=>`<numFmt numFmtId="${f.id}" formatCode="${xml(f.code)}"/>`).join('')}</numFmts>`:'';return {styleMap,numFmtXml,extraXfs};
+}
 function textStream(iterator){const it=iterator[Symbol.asyncIterator]();return new ReadableStream({async pull(controller){try{let chunk='';while(chunk.length<65536){const v=await it.next();if(v.done){if(chunk)controller.enqueue(enc.encode(chunk));controller.close();return;}chunk+=v.value;}controller.enqueue(enc.encode(chunk));}catch(e){controller.error(e);}}});}
 const spreadsheetNs='http://schemas.openxmlformats.org/spreadsheetml/2006/main',relationshipNs='http://schemas.openxmlformats.org/officeDocument/2006/relationships',packageNs='http://schemas.openxmlformats.org/package/2006/relationships',xmlDeclaration='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-function workbookParts(fullRange,levels){
+function workbookParts(fullRange,levels,alternativeStyles){
   const sheetOverrides=levels.map((_,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join(''),sheets=levels.map((level,i)=>`<sheet name="${xml(abcLevels[level])}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join(''),filterRange=fullRange.replace(/([A-Z]+)([0-9]+)/g,'$$$1$$$2'),filters=levels.map((level,i)=>`<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xml(abcLevels[level])}'!${filterRange}</definedName>`).join(''),sheetRels=levels.map((_,i)=>`<Relationship Id="rId${i+1}" Type="${relationshipNs}/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('');
   return new Map([
   ['[Content_Types].xml',xmlDeclaration+`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheetOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>`],
   ['_rels/.rels',xmlDeclaration+`<Relationships xmlns="${packageNs}"><Relationship Id="rId1" Type="${relationshipNs}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
   ['xl/workbook.xml',xmlDeclaration+`<workbook xmlns="${spreadsheetNs}" xmlns:r="${relationshipNs}"><bookViews><workbookView/></bookViews><sheets>${sheets}</sheets><definedNames>${filters}</definedNames></workbook>`],
   ['xl/_rels/workbook.xml.rels',xmlDeclaration+`<Relationships xmlns="${packageNs}">${sheetRels}<Relationship Id="rId${levels.length+1}" Type="${relationshipNs}/styles" Target="styles.xml"/><Relationship Id="rId${levels.length+2}" Type="${relationshipNs}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`],
-  ['xl/styles.xml',xmlDeclaration+`<styleSheet xmlns="${spreadsheetNs}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFC00000"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF147D73"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`]
+  ['xl/styles.xml',xmlDeclaration+`<styleSheet xmlns="${spreadsheetNs}">${alternativeStyles.numFmtXml}<fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFC00000"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF147D73"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${3+alternativeStyles.extraXfs.length}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>${alternativeStyles.extraXfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`]
 ]);}
 export async function exportWorkbook(data,progress=()=>{}){
   if(!data.summary)throw Error('Сначала рассчитайте ABC.');const levels=data.multiSummary?.levels??[data.summary.options.level],headers=[...reportColumns.map(c=>c[1]),...titles],last=colName(headers.length),n=data.rows.length;
   if(n+1>1048576)throw Error('Размер отчёта превышает лимит Excel.');
   const fullRange=`A1:${last}${n+1}`,widths=[...reportColumns.map(c=>c[2]),20,24,24,14,30],cols=widths.map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join(''),colNames=headers.map((_,i)=>colName(i+1));
   // Excel shared strings are reused over all sheets, substantially reducing file size for multiple ABC levels.
-  const strings=[],indices=new Map();let stringCount=0;function shared(value){stringCount++;if(indices.has(value))return indices.get(value);const i=strings.length;indices.set(value,i);strings.push(value);return i;}
+  const alternativeStyles=alternativeExportStyles(data);const strings=[],indices=new Map();let stringCount=0;function shared(value){stringCount++;if(indices.has(value))return indices.get(value);const i=strings.length;indices.set(value,i);strings.push(value);return i;}
   function valuesFor(r,i,saved){const source=r.sourceValues??reportColumns.map(([key])=>r[key]??null);const avg=Object.hasOwn(r,'rawAvg')?r.rawAvg:r.avg;return [...source,avg,saved?savedClass(r,saved,'qClass',i):r.qClass,saved?savedClass(r,saved,'mClass',i):r.mClass,r.isNew?'ДА':'',r.avgUnavailable?'ДА':''];}
   async function* transform(level,k){const saved=data.levelResults?.get(level);
     yield xmlDeclaration+`<worksheet xmlns="${spreadsheetNs}"><dimension ref="${fullRange}"/><sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/><selection pane="topRight" activeCell="C1" sqref="C1"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/><selection pane="bottomRight" activeCell="C2" sqref="C2"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${cols}</cols><sheetData><row r="1" ht="48" customHeight="1">${headers.map((value,i)=>cellXml(colNames[i]+'1',value,i<reportColumns.length?'1':'2',shared)).join('')}</row>`;
-    for(let i=0;i<n;i++){const rn=i+2,values=valuesFor(data.rows[i],i,saved);yield `<row r="${rn}">${values.map((v,j)=>cellXml(colNames[j]+rn,v,null,shared)).join('')}</row>`;if((i+1)%10000===0)progress(`${abcLevels[level]} (${k+1}/${levels.length}) · запись ${(i+1).toLocaleString('ru-RU')} строк`,5+88*(k+(i+1)/n)/levels.length);}
+    for(let i=0;i<n;i++){const rn=i+2,row=data.rows[i],values=valuesFor(row,i,saved);yield `<row r="${rn}">${values.map((v,j)=>j===9?alternativeCellXml(colNames[j]+rn,v,row,alternativeStyles.styleMap.get(row.alternativeStyle),shared):cellXml(colNames[j]+rn,v,null,shared)).join('')}</row>`;if((i+1)%10000===0)progress(`${abcLevels[level]} (${k+1}/${levels.length}) · запись ${(i+1).toLocaleString('ru-RU')} строк`,5+88*(k+(i+1)/n)/levels.length);}
     yield `</sheetData><autoFilter ref="${fullRange}"/></worksheet>`;
   }
   async function* stringTable(){yield xmlDeclaration+`<sst xmlns="${spreadsheetNs}" count="${stringCount}" uniqueCount="${strings.length}">`;for(const value of strings)yield `<si><t xml:space="preserve">${xml(value)}</t></si>`;yield '</sst>';}
   const parts=new Map();progress('Формирование отчёта…',5);
   for(let k=0;k<levels.length;k++){const level=levels[k],path=`xl/worksheets/sheet${k+1}.xml`;progress(`Формирование листа «${abcLevels[level]}» (${k+1}/${levels.length})`,5+88*k/levels.length);parts.set(path,await compressedPart(path,textStream(transform(level,k))));}
-  progress('Сборка книги Excel…',94);for(const [name,content] of workbookParts(fullRange,levels))parts.set(name,await compressedPart(name,new Blob([content]).stream()));const sharedPath='xl/sharedStrings.xml';parts.set(sharedPath,await compressedPart(sharedPath,textStream(stringTable())));
+  progress('Сборка книги Excel…',94);for(const [name,content] of workbookParts(fullRange,levels,alternativeStyles))parts.set(name,await compressedPart(name,new Blob([content]).stream()));const sharedPath='xl/sharedStrings.xml';parts.set(sharedPath,await compressedPart(sharedPath,textStream(stringTable())));
   const result=await zipBlob({entries:parts},parts);progress('Отчёт готов',100);return result;
 }
 
