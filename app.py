@@ -18,4 +18,5 @@ engine = re.sub(r"(?m)^export\s+", "", (base / "engine.mjs").read_text(encoding=
 worker = engine + "\n" + (base / "worker.js").read_text(encoding="utf-8")
 worker_literal = json.dumps(worker, ensure_ascii=False).replace("</", "<\\/")
 html = (base / "interface.html").read_text(encoding="utf-8").replace("__WORKER_SOURCE__", worker_literal)
+html = html.replace("__UTILITY_TEMPLATE_B64__", (base / "utility-template.b64").read_text(encoding="ascii").strip())
 components.html(html, height=1260, scrolling=True)

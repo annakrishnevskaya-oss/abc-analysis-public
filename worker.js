@@ -8,7 +8,7 @@ async function prepareReport(automatic){
 onmessage = async ({data: msg}) => {
   try {
     if (msg.type === 'load'||msg.type === 'calculate') {
-      if(msg.type==='load'){data=null;data=await parseWorkbook(msg.file,calculationProgress);}
+      if(msg.type==='load'){data=null;data=await parseInput(msg.file,msg.source,calculationProgress);}
       if(!data)throw Error('Сначала загрузите Excel.');
       const bundle=calculateMany(data,msg.options,calculationProgress);
       postMessage({type:'ready',bundle});
