@@ -17,7 +17,7 @@ test('boundary item, missing values, zero-only category and independent missing 
   const data={duplicates:0,rows:[make('X',99,1,1),make('X',1,1,2),make('X',null,2,3),make('Y',2,null,4),make('Z',0,3,5),make('',1,1,6)]};
   const s=calculate(data,{a:80,b:95,blankZero:true});
   assert.deepEqual(data.rows.map(r=>r.qClass),['A','C','C','A','C','—']);
-  assert.deepEqual(data.rows.map(r=>r.mClass),['A','C','C','—','C','—']);
+  assert.deepEqual(data.rows.map(r=>r.mClass),['A','C','C','C','C','—']);
   assert.equal(s.warnings.blankAvg,1);assert.equal(s.warnings.missingPrice,1);assert.equal(s.warnings.missingCategory,1);
   calculate(data,{a:80,b:95,blankZero:false});assert.equal(data.rows[2].qClass,'C');assert.equal(data.rows[2].mClass,'C');
   assert.throws(()=>calculate(data,{a:95,b:80,blankZero:true}),/границы/);
@@ -138,4 +138,38 @@ test('new utility category is preserved in D and used for independent ABC; H/I a
   const bundle=calculateMany(d,{a:80,b:95,levels:['category','store']});assert.equal(bundle.summaries.category.cats.length,2);assert.equal(bundle.summaries.category.total.qty,101);assert.equal(bundle.summaries.category.total.money,101);assert.equal(query(d,{level:'category',pageSize:100}).rows[2].qClass,'A');assert.equal(query(d,{level:'category',pageSize:100}).rows[2].mClass,'A');assert.equal(query(d,{level:'store',pageSize:100}).rows[2].qClass,'C');
   const zip=await readZip(await exportWorkbook(d)),strings=[...(await zip.readText('xl/sharedStrings.xml')).matchAll(/<si><t[^>]*>(.*?)<\/t><\/si>/g)].map(m=>m[1]);
   for(let i=1;i<=2;i++){const sheet=await zip.readText(`xl/worksheets/sheet${i}.xml`);const headers=[...sheet.matchAll(/<c r="[A-L]1"[^>]* t="s"><v>(\d+)<\/v><\/c>/g)].map(m=>strings[+m[1]]);assert.deepEqual(headers,[...utilityColumns.map(x=>x[1]),'ABC по шт.','ABC по грн','НОВИНКА']);assert.match(sheet,/<autoFilter ref="A1:L4"/);assert.match(sheet,/<c r="H2"><v>95<\/v>/);assert.match(sheet,/<c r="I2"><v>5<\/v>/);}
+});
+
+test('NetStock missing prices get C by money and exact comments per sheet without affecting units or exclusions',async()=>{
+  const comment='Нет цены на товар в Нетстоке';
+  const rows=[
+    make('X',10,null,1), make('X',8,100,2),make('X',2,50,3),
+    make('X',1,-2,4),make('X',0,null,5),make('X',1,0,6),
+    {...make('X',null,null,7),rawAvg:'#N/A',blankAvg:false},
+    {...make('X',1,null,8),name:'Уценка'},
+    {...make('X',1,null,9),group:'Товары для маркетинга'},
+    make('',1,null,10)
+  ].map(r=>({...r,brand:'B'}));
+  const data={duplicates:0,rows};
+  const summary=calculateMany(data,{a:80,b:95,levels:['store','category']});
+  for(const level of ['store','category']){
+    const results=query(data,{level,pageSize:100}).rows;
+    assert.deepEqual(results.map(r=>r.mClass),['C','A','B','C','C','C','C','Уценка','Маркетинг','C']);
+    assert.equal(results[0].qClass,'A');
+    assert.equal(results[0].money,null);
+    assert.equal(results[0].mShare,null);
+    assert.equal(results[1].mShare,24000/27000*100);
+    assert.equal(summary.summaries[level].total.money,27000);
+    assert.equal(summary.summaries[level].warnings.missingPrice,5);
+  }
+  const zip=await readZip(await exportWorkbook(data));
+  const table=[...(await zip.readText('xl/sharedStrings.xml')).matchAll(/<si><t[^>]*>(.*?)<\/t><\/si>/g)].map(m=>m[1]);
+  for(const i of [1,2]){
+    const sheet=await zip.readText('xl/worksheets/sheet'+i+'.xml');
+    const val=ref=>{const m=sheet.match(new RegExp('<c r="'+ref+'" t="s"><v>(\\d+)</v></c>'));return m?table[+m[1]]:null;};
+    for(const r of [2,5,6,9,10,11]) assert.equal(val('P'+r),comment);
+    for(const r of [3,4,7])assert.equal(val('P'+r),null);
+    assert.equal(val('P8'),'ДА; '+comment);
+    assert.equal(val('N2'),'C');assert.equal(val('N9'),'Уценка');assert.equal(val('N10'),'Маркетинг');
+  }
 });

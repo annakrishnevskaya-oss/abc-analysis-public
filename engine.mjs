@@ -205,7 +205,7 @@ export function calculate(data,options={a:80,b:95},progress=()=>{}){
     if(!ordinary)notes.push('Исключено из ABC: '+r.exclusion);
     if(utility){
       const metric=(raw,blankKey,invalidKey,label)=>{if(raw==null||String(raw).trim()===''||unavailableAverage(raw)){if(ordinary)warnings[blankKey]++;notes.push(label+': пусто / н/д → 0');return 0;}const n=number(raw);if(n===null||n<0){if(ordinary)warnings[invalidKey]++;notes.push(label+': некорректное значение');return null;}return n;};
-      r.qty=metric(r.rawQty,'blankQty','invalidQty','Количество');r.money=metric(r.rawMoney,'blankMoney','invalidMoney','Сумма ЦР1');r.avgUnavailable=false;
+      r.qty=metric(r.rawQty,'blankQty','invalidQty','Количество');r.money=metric(r.rawMoney,'blankMoney','invalidMoney','Сумма ЦР1');r.avgUnavailable=false;r.priceMissing=false;
     }else{
     r.avgUnavailable=unavailableAverage(r.rawAvg);
     if(r.avgUnavailable){if(ordinary)warnings.unavailableAvg++;notes.push('Проверьте форматы и средние продажи: н/д → 0');}
@@ -213,8 +213,9 @@ export function calculate(data,options={a:80,b:95},progress=()=>{}){
     else if(r.avg===null||r.avg<0){if(ordinary)warnings.invalidAvg++;notes.push('Некорректные средние продажи');}
     const avg=r.blankAvg||r.avgUnavailable?0:r.avg;
     r.qty=avg!==null&&avg>=0&&Number.isFinite(avg*30)?avg*30:null;
-    r.money=r.qty===0?0:r.qty!==null&&r.price!==null&&r.price>=0&&Number.isFinite(r.qty*r.price)?r.qty*r.price:null;
-    if(r.qty!==null&&r.qty>0&&r.money===null){if(ordinary)warnings.missingPrice++;notes.push('Нет корректной цены реализации');}
+    r.priceMissing=!Number.isFinite(r.price)||r.price<0;
+    r.money=r.qty===0?0:r.qty!==null&&!r.priceMissing&&Number.isFinite(r.qty*r.price)?r.qty*r.price:null;
+    if(r.priceMissing){if(ordinary){warnings.missingPrice++;r.mClass='C';}notes.push('Нет цены на товар в Нетстоке');}
     }
     if(!r.abcGroup){if(ordinary){warnings.missingCategory++;if(r.qty===0)r.qClass='C';if(r.money===0)r.mClass='C';}}
     else if(ordinary){if(!groups.has(r.abcGroup))groups.set(r.abcGroup,[]);groups.get(r.abcGroup).push(r);}
@@ -297,7 +298,7 @@ export async function exportWorkbook(data,progress=()=>{}){
   const fullRange=`A1:${last}${n+1}`,widths=[...sourceColumns.map(c=>c[2]),...(utility?[24,24,14]:[20,24,24,14,30])],cols=widths.map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join(''),colNames=headers.map((_,i)=>colName(i+1));
   // Excel shared strings are reused over all sheets, substantially reducing file size for multiple ABC levels.
   const alternativeStyles=alternativeExportStyles(data);const strings=[],indices=new Map();let stringCount=0;function shared(value){stringCount++;if(indices.has(value))return indices.get(value);const i=strings.length;indices.set(value,i);strings.push(value);return i;}
-  function valuesFor(r,i,saved){const source=r.sourceValues??sourceColumns.map(([key])=>r[key]??null);const abc=[saved?savedClass(r,saved,'qClass',i):r.qClass,saved?savedClass(r,saved,'mClass',i):r.mClass,r.isNew?'ДА':''];if(utility)return [...source,...abc];const avg=Object.hasOwn(r,'rawAvg')?r.rawAvg:r.avg;return [...source,avg,...abc,r.avgUnavailable?'ДА':''];}
+  function valuesFor(r,i,saved){const source=r.sourceValues??sourceColumns.map(([key])=>r[key]??null);const abc=[saved?savedClass(r,saved,'qClass',i):r.qClass,saved?savedClass(r,saved,'mClass',i):r.mClass,r.isNew?'ДА':''];if(utility)return [...source,...abc];const avg=Object.hasOwn(r,'rawAvg')?r.rawAvg:r.avg;return [...source,avg,...abc,[r.avgUnavailable?'ДА':'',r.priceMissing?'Нет цены на товар в Нетстоке':''].filter(Boolean).join('; ')];}
   async function* transform(level,k){const saved=data.levelResults?.get(level);
     yield xmlDeclaration+`<worksheet xmlns="${spreadsheetNs}"><dimension ref="${fullRange}"/><sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/><selection pane="topRight" activeCell="C1" sqref="C1"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/><selection pane="bottomRight" activeCell="C2" sqref="C2"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${cols}</cols><sheetData><row r="1" ht="48" customHeight="1">${headers.map((value,i)=>cellXml(colNames[i]+'1',value,i<sourceColumns.length?'1':'2',shared)).join('')}</row>`;
     for(let i=0;i<n;i++){const rn=i+2,row=data.rows[i],values=valuesFor(row,i,saved);yield `<row r="${rn}">${values.map((v,j)=>!utility&&j===9?alternativeCellXml(colNames[j]+rn,v,row,alternativeStyles.styleMap.get(row.alternativeStyle),shared):cellXml(colNames[j]+rn,v,null,shared)).join('')}</row>`;if((i+1)%10000===0)progress(`${abcLevels[level]} (${k+1}/${levels.length}) · запись ${(i+1).toLocaleString('ru-RU')} строк`,5+88*(k+(i+1)/n)/levels.length);}
