@@ -8,6 +8,8 @@ import streamlit.components.v1 as components
 
 st.set_page_config(page_title="ABC-анализ ассортимента", page_icon="📊", layout="wide", initial_sidebar_state="collapsed")
 st.markdown("""<style>
+        footer, [data-testid='stFooter'], [data-testid='stAppFooter'], [data-testid='stStatusWidget'], [data-testid='stAppCreatorAvatar'], [data-testid='stAppCreatorName'] {display:none !important;}
+
     :root {color-scheme: light !important;}\n    html, body, .stApp, [data-testid='stAppViewContainer'], [data-testid='stMain'], .block-container {background: #f4f7f9 !important; color: #142a3a !important;}\n    [data-testid='stAppViewBlockContainer'] {background: #f4f7f9 !important;}\n    [data-testid='stCustomComponentV1'] iframe, iframe[title='streamlit.components.v1.html'] {background: #f4f7f9 !important; color-scheme: light !important; border: 0 !important;}\n    .block-container {max-width: 1500px; padding: 1.1rem 1.3rem 0.6rem;}
     [data-testid='stHeader'] {height: 0; background: transparent;}
     [data-testid='stDecoration'] {display: none;}
